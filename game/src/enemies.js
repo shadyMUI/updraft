@@ -1,13 +1,11 @@
-// The one enemy: a shard, a black cube with a red eye, dead in a single hit. Shards live on the low
-// island's surface, always pulled down by the world's gravity and never by the player's, and they walk
-// toward the player at 3.2 units a second while refusing to step into the void: when the cell ahead
-// has no floor, they take the other axis instead. When the player is up on the ceiling they do not
-// follow, they only mill about below.
+// Three shapes of shard, all of them black with a red eye. The plain one dies in a hit; the runner is
+// small and fast; the brute is fat, takes two hits and is worth more. Shards live on the low island's
+// surface, are always pulled down by the world's gravity and never by the player's, and walk toward
+// the player while refusing to step into the void: when the cell ahead has no floor, they take the
+// other axis instead. When the player is up on the ceiling they do not follow, they only mill about.
 
-import { ENEMY, PLAYER } from './config.js';
+import { ENEMY, PLAYER, SHARDS, RUN } from './config.js';
 import { createRandom } from './random.js';
-
-const HALF = ENEMY.size / 2;
 
 const fits = (world, cx, cz, feet, size) => {
   const y0 = Math.floor(feet + 0.001);
@@ -34,6 +32,22 @@ function stepTo(shard, world, nx, nz) {
   return false;
 }
 
+/** The likelihood of each shape of shard, by wave: runners from the second, brutes from the third. */
+function pickType(rand, wave) {
+  const weights = [
+    ['base', 1],
+    ['runner', wave < 2 ? 0 : Math.min(0.95, 0.16 + (wave - 2) * 0.13)],
+    ['brute', wave < 3 ? 0 : Math.min(0.55, (wave - 2) * 0.11)],
+  ];
+  const total = weights.reduce((sum, [, w]) => sum + w, 0);
+  let roll = rand() * total;
+  for (const [type, w] of weights) {
+    roll -= w;
+    if (roll <= 0) return type;
+  }
+  return 'base';
+}
+
 export function createEnemies(seed) {
   const rand = createRandom((seed ^ 0x51ed270b) | 0);
   const list = [];
@@ -41,35 +55,49 @@ export function createEnemies(seed) {
   let wave = 0;
   let waveTimer = 0;
   let spawnTimer = 0;
+  let waveSize = 0;
 
   function spawnOne(world, player) {
+    // Counted out before any early return: the wave loop below must always make progress.
+    remaining -= 1;
     const points = world.surfaceSpawnPoints();
     if (points.length === 0) return;
+
+    const type = pickType(rand, wave);
+    const def = SHARDS[type];
     let chosen = null;
     for (let attempt = 0; attempt < 48; attempt += 1) {
       const point = points[Math.floor(rand() * points.length)];
       const dx = point.x - player.pos.x;
       const dz = point.z - player.pos.z;
       if (Math.hypot(dx, dz) < 9) continue;
+      if (!fits(world, Math.floor(point.x), Math.floor(point.z), point.y, def.size)) continue;
       chosen = point;
       break;
     }
     if (chosen === null) chosen = points[Math.floor(rand() * points.length)];
+
     list.push({
       x: chosen.x,
       y: chosen.y,
       z: chosen.z,
-      size: ENEMY.size,
+      size: def.size,
+      type,
+      hp: def.hp,
+      maxHp: def.hp,
+      speed: def.speed,
+      score: def.score,
+      flash: 0,
       homeX: chosen.x,
       homeZ: chosen.z,
       wander: 0,
     });
-    remaining -= 1;
   }
 
   function startWave(n, world, player) {
     wave = n;
-    remaining = ENEMY.firstWave + (n - 1) * ENEMY.perWave;
+    waveSize = ENEMY.firstWave + (n - 1) * ENEMY.perWave;
+    remaining = waveSize;
     waveTimer = 0;
     spawnTimer = 0;
     while (remaining > 0 && list.length < ENEMY.maxAlive) spawnOne(world, player);
@@ -82,12 +110,26 @@ export function createEnemies(seed) {
       return wave;
     },
 
+    get waveSize() {
+      return waveSize;
+    },
+
     get remaining() {
       return remaining;
     },
 
+    /** Alive + still to come: what the HUD counts down. */
+    get left() {
+      return list.length + remaining;
+    },
+
     get waveTimer() {
       return waveTimer;
+    },
+
+    /** True from the moment the last shard of a wave is gone, for the breather before the next one. */
+    get cleared() {
+      return wave > 0 && remaining === 0 && list.length === 0;
     },
 
     reset() {
@@ -96,6 +138,7 @@ export function createEnemies(seed) {
       wave = 0;
       waveTimer = 0;
       spawnTimer = 0;
+      waveSize = 0;
     },
 
     startWave,
@@ -107,13 +150,35 @@ export function createEnemies(seed) {
     },
 
     /**
+     * One hit on a shard. Returns true when that was the killing hit; a survivor flashes and is shoved
+     * a little along the shot. A shard that cannot be pushed keeps its cell.
+     */
+    hit(shard, world, dir) {
+      shard.hp -= 1;
+      shard.flash = 0.15;
+      if (shard.hp <= 0) return true;
+      const nx = shard.x + dir[0] * 0.9;
+      const nz = shard.z + dir[2] * 0.9;
+      if (
+        fits(world, Math.floor(nx), Math.floor(nz), shard.y, shard.size) &&
+        supported(world, Math.floor(nx), Math.floor(nz), shard.y)
+      ) {
+        shard.x = nx;
+        shard.z = nz;
+        shard.homeX = nx;
+        shard.homeZ = nz;
+      }
+      return false;
+    },
+
+    /**
      * One step of every shard: spawn what a wave still owes, walk toward the player when the player is
      * down on the island, mill about otherwise, settle when the floor under a shard is gone, and report
-     * a touch. Returns the number of shards that touched the player this step.
+     * a touch.
      */
     update(dt, world, player, onTouch) {
       if (list.length === 0 && remaining === 0) {
-        if (wave > 0) {
+        if (wave > 0 && wave < RUN.winWave) {
           waveTimer += dt;
           if (waveTimer >= 2) startWave(wave + 1, world, player);
         }
@@ -129,9 +194,16 @@ export function createEnemies(seed) {
         }
       }
 
-      const chase = player.pos.y < 17;
+      // Chase only when the player is down near the island's floor, not up on the ceiling.
+      const feet = player.pos.y - PLAYER.height / 2;
+      const surface = world.lowSurfaceAt(Math.floor(player.pos.x), Math.floor(player.pos.z));
+      const floorY = surface >= 0 ? surface + 1 : 14;
+      const chase = feet <= floorY + 2.2;
+
       let touches = 0;
       for (const shard of list) {
+        if (shard.flash > 0) shard.flash = Math.max(0, shard.flash - dt);
+
         // A hole dug under a shard: it drops until it finds a floor again.
         for (let drop = 0; drop < 4; drop += 1) {
           if (supported(world, Math.floor(shard.x), Math.floor(shard.z), shard.y)) break;
@@ -159,22 +231,20 @@ export function createEnemies(seed) {
         const dz = targetZ - shard.z;
         const dist = Math.hypot(dx, dz);
         if (dist > 0.35) {
-          const step = Math.min(ENEMY.speed * dt, dist);
+          const step = Math.min(shard.speed * dt, dist);
           const dirX = dx / dist;
           const dirZ = dz / dist;
-          let moved;
           if (Math.abs(dirX) >= Math.abs(dirZ)) {
-            moved = stepTo(shard, world, shard.x + dirX * step, shard.z);
-            if (!moved) stepTo(shard, world, shard.x, shard.z + dirZ * step);
-          } else {
-            moved = stepTo(shard, world, shard.x, shard.z + dirZ * step);
-            if (!moved) stepTo(shard, world, shard.x + dirX * step, shard.z);
+            if (!stepTo(shard, world, shard.x + dirX * step, shard.z)) {
+              stepTo(shard, world, shard.x, shard.z + dirZ * step);
+            }
+          } else if (!stepTo(shard, world, shard.x, shard.z + dirZ * step)) {
+            stepTo(shard, world, shard.x + dirX * step, shard.z);
           }
-
         }
 
-        const overlapX = Math.abs(player.pos.x - shard.x) < PLAYER.width / 2 + HALF;
-        const overlapZ = Math.abs(player.pos.z - shard.z) < PLAYER.depth / 2 + HALF;
+        const overlapX = Math.abs(player.pos.x - shard.x) < PLAYER.width / 2 + shard.size / 2;
+        const overlapZ = Math.abs(player.pos.z - shard.z) < PLAYER.depth / 2 + shard.size / 2;
         const playerBottom = player.pos.y - PLAYER.height / 2;
         const playerTop = player.pos.y + PLAYER.height / 2;
         const overlapY = shard.y < playerTop && shard.y + shard.size > playerBottom;

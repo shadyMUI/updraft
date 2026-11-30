@@ -66,8 +66,8 @@ export const FLIP = { cooldown: 0.6, time: 0.35, flash: 0.08 };
 /** The one weapon: a hitscan machine gun. */
 export const WEAPON = {
   rate: 8,
-  mag: 30,
-  reserve: 120,
+  mag: 40,
+  reserve: 200,
   reload: 1.2,
   reach: 40,
   tracer: 0.08,
@@ -78,13 +78,55 @@ export const WEAPON = {
 export const ENEMY = {
   size: 0.8,
   speed: 3.2,
-  firstWave: 6,
+  firstWave: 5,
   perWave: 2,
-  maxAlive: 24,
+  maxAlive: 26,
   score: 100,
   touch: 10,
   iframe: 1.0,
 };
+
+/**
+ * Three shapes of shard, introduced wave by wave: the plain one, a thin fast runner, and a fat brute
+ * that takes two hits. Each brings its own size, pace and value; the body never changes.
+ */
+export const SHARDS = {
+  base: { hp: 1, speed: 3.2, size: 0.8, score: 100 },
+  runner: { hp: 1, speed: 4.8, size: 0.6, score: 150 },
+  brute: { hp: 2, speed: 2.3, size: 1.15, score: 200 },
+};
+
+/**
+ * What a killed shard can leave behind, as weights: most of the time a coin, sometimes nothing. The
+ * plain shard is the common case, so the floor does not turn into a carpet of coins.
+ */
+export const DROPS = [
+  { type: 'heal', weight: 30 },
+  { type: 'ammo', weight: 26 },
+  { type: 'tnt', weight: 11 },
+  { type: 'shield', weight: 7 },
+  { type: 'none', weight: 26 },
+];
+
+/** A pickup: a spinning coin that falls, is pulled in and then does its one thing. */
+export const PICKUP = {
+  size: 0.42,
+  magnet: 2.2,
+  grab: 0.85,
+  fallSpeed: 9,
+  speed: 7,
+  life: 30,
+  heal: 25,
+  ammo: 24,
+  score: 25,
+  shieldTime: 3,
+};
+
+/** Killing shards in quick succession multiplies what they are worth, up to a point. */
+export const COMBO = { window: 2.4, max: 3, step: 0.5 };
+
+/** The body's forgiveness: a late jump, an early jump, and a step up onto one block. */
+export const JUMP = { coyote: 0.11, buffer: 0.13, stepUp: 1.02 };
 
 /** TNT: lit the moment it is placed, and everything it touches within its radius. */
 export const TNT = {
@@ -97,12 +139,12 @@ export const TNT = {
   size: 0.7,
 };
 
-/** The run: the win line, the body's life, and how it comes back. */
+/** The run: how many waves it takes to win, the body's life, and how it comes back. */
 export const RUN = {
-  winScore: 1500,
+  winWave: 8,
   maxHealth: 100,
   regenDelay: 4,
-  regenRate: 2,
+  regenRate: 1.6,
   emberDps: 25,
 };
 

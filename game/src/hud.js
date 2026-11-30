@@ -1,10 +1,11 @@
 // Everything the player reads that is not the 3D world: the corner readouts, the life bar, the gravity
-// arrow, the five-slot hotbar, the thin crosshair, the little messages, and the gun drawn as flat white
-// and black rectangles in the bottom right corner. The title, the commands panel, the pause menu and the
-// two end cards live in the same overlay; only the title's backdrop is the 45% black the world shows
-// through, and the centre of the screen is never covered while a run is going.
+// arrow, the wave counter, the coins, the combo, the five-slot hotbar, the thin crosshair with its hit
+// marker, the little messages and the big wave banners, the shield frame and the red edge of a bad hit,
+// plus the gun drawn as flat white and black rectangles. The title, the commands panel, the pause menu
+// and the two end cards live in the same overlay; only the title's backdrop is the 45% black the world
+// shows through, and the centre of the screen is never covered while a run is going.
 
-import { BLOCKS, HOTBAR, GUN_SLOT, PALETTE, VIEW } from './config.js';
+import { BLOCKS, HOTBAR, GUN_SLOT, PALETTE, VIEW, COMBO, RUN } from './config.js';
 
 const WHITE = PALETTE.white;
 const BLACK = PALETTE.black;
@@ -19,6 +20,11 @@ function clock(seconds) {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+function multLabel(combo) {
+  const value = 1 + (combo - 1) * COMBO.step;
+  return `×${value.toFixed(1).replace('.', ',')}`;
+}
+
 export function createHud(uiRoot, canvas, actions) {
   const ctx = canvas.getContext('2d');
   let mode = 'title';
@@ -28,10 +34,15 @@ export function createHud(uiRoot, canvas, actions) {
   let lifeEl;
   let ammoEl;
   let gravEl;
+  let coinsEl;
+  let waveEl;
+  let comboEl;
   let messageEl;
+  let bannerEl;
   let hudLayer;
   let overlay;
   let flashEl;
+  let last = {};
 
   build();
 
@@ -42,12 +53,16 @@ export function createHud(uiRoot, canvas, actions) {
       <div class="hud-tl">
         <div class="hud-score" id="hud-score">PUNTI 0000</div>
         <div class="lifebar"><div class="life-fill" id="hud-life"></div></div>
+        <div class="hud-wave" id="hud-wave"></div>
+        <div class="hud-combo" id="hud-combo"></div>
       </div>
       <div class="hud-tr">
-        <div class="hud-ammo" id="hud-ammo">COLPI 30/120</div>
+        <div class="hud-ammo" id="hud-ammo">COLPI 40/200</div>
         <div class="hud-grav" id="hud-grav">GRAVITA <b>▼</b></div>
+        <div class="hud-coins" id="hud-coins">MONETE 0</div>
       </div>
       <div class="hotbar" id="hud-hotbar"></div>
+      <div class="hud-banner" id="hud-banner"></div>
       <div class="hud-message" id="hud-message"></div>
     `;
     uiRoot.appendChild(hudLayer);
@@ -56,7 +71,11 @@ export function createHud(uiRoot, canvas, actions) {
     lifeEl = hudLayer.querySelector('#hud-life');
     ammoEl = hudLayer.querySelector('#hud-ammo');
     gravEl = hudLayer.querySelector('#hud-grav');
+    coinsEl = hudLayer.querySelector('#hud-coins');
+    waveEl = hudLayer.querySelector('#hud-wave');
+    comboEl = hudLayer.querySelector('#hud-combo');
     messageEl = hudLayer.querySelector('#hud-message');
+    bannerEl = hudLayer.querySelector('#hud-banner');
 
     const bar = hudLayer.querySelector('#hud-hotbar');
     slotEls = HOTBAR.map((item, i) => {
@@ -124,7 +143,7 @@ export function createHud(uiRoot, canvas, actions) {
             <button class="btn solid" data-act="start">GIOCA</button>
             <button class="btn" data-act="commands">COMANDI</button>
           </div>
-          <p class="hint">INVIO O CLICK PER INIZIARE</p>
+          <p class="hint">INVIO O CLICK PER INIZIARE · ${RUN.winWave} ONDATE PER VINCERE</p>
         </div>
       `;
     } else if (next === 'commands') {
@@ -143,15 +162,21 @@ export function createHud(uiRoot, canvas, actions) {
             ${row('R', 'RICARICA')}
             ${row('P', 'PAUSA')}
             ${row('ESC', 'MENU')}
+            ${row('MONETE', 'CURA · COLPI · TNT · SCUDO')}
           </div>
           <p class="hint">INVIO PER TORNARE</p>
         </div>
       `;
     } else if (next === 'paused') {
+      const state = game ? game.state : { wave: 0, coins: 0 };
       overlay.classList.add('deep');
       overlay.innerHTML = `
         <div class="panel pause">
           <h2>PAUSA</h2>
+          <div class="rows narrow">
+            ${row('ONDATA', `${Math.max(1, state.wave)} / ${RUN.winWave}`)}
+            ${row('MONETE', String(state.coins))}
+          </div>
           <div class="menu">
             <button class="btn solid" data-act="resume">RIPRENDI</button>
             <button class="btn" data-act="restart">RICOMINCIA</button>
@@ -162,15 +187,21 @@ export function createHud(uiRoot, canvas, actions) {
       `;
     } else if (next === 'won' || next === 'lost') {
       overlay.classList.add('deep');
-      const state = game ? game.state : { score: 0, time: 0, kills: 0, lostReason: '' };
+      const state = game
+        ? game.state
+        : { score: 0, time: 0, kills: 0, coins: 0, wave: 0, best: 0, lostReason: '' };
       const heading = next === 'won' ? 'VITTORIA' : state.lostReason || 'UCCISO';
+      const where = next === 'won' ? `${RUN.winWave} / ${RUN.winWave}` : `${Math.max(1, state.wave)} / ${RUN.winWave}`;
       overlay.innerHTML = `
         <div class="panel end">
           <h2>${heading}</h2>
           <div class="rows">
+            ${row('ONDATA', where)}
             ${row('TEMPO', clock(state.time))}
             ${row('PUNTI', pad4(state.score))}
             ${row('SHARD', String(state.kills))}
+            ${row('MONETE', String(state.coins ?? 0))}
+            ${row('RECORD', pad4(state.best ?? 0))}
           </div>
           <p class="hint">INVIO PER RIGIOCARE · T PER IL TITOLO</p>
         </div>
@@ -183,15 +214,44 @@ export function createHud(uiRoot, canvas, actions) {
     menuButtons.forEach((button, i) => button.classList.toggle('sel', i === index));
   }
 
+  /** Only touch the DOM when the value actually changed: this runs sixty times a second. */
+  function text(el, key, value) {
+    if (last[key] === value) return;
+    last[key] = value;
+    el.textContent = value;
+  }
+
   function update(game) {
     const state = game.state;
-    scoreEl.textContent = `PUNTI ${pad4(state.score)}`;
-    lifeEl.style.width = `${Math.max(0, Math.min(100, (state.health / 100) * 100))}%`;
-    ammoEl.textContent = game.weapon.reloading
-      ? 'COLPI RICARICA'
-      : `COLPI ${game.weapon.mag}/${game.weapon.reserve}`;
-    gravEl.innerHTML = `GRAVITA <b>${game.gravity.sign > 0 ? '▼' : '▲'}</b>`;
+    const reloading = game.weapon.reloading;
+    const ammo = reloading ? 'RICARICA' : `COLPI ${game.weapon.mag}/${game.weapon.reserve}`;
+    const gravity = game.gravity.sign > 0 ? '▼' : '▲';
 
+    text(scoreEl, 'score', `PUNTI ${pad4(state.score)}`);
+    text(ammoEl, 'ammo', ammo);
+    text(coinsEl, 'coins', `MONETE ${state.coins ?? 0}`);
+    text(waveEl, 'wave', state.wave > 0 ? `ONDATA ${state.wave} · ${state.waveLeft}` : '');
+    text(
+      comboEl,
+      'combo',
+      state.combo >= 2 ? `COMBO ${multLabel(state.combo)}` : '',
+    );
+
+    const life = Math.max(0, Math.min(100, state.health));
+    const lifeWidth = `${life}%`;
+    if (last.life !== lifeWidth) {
+      last.life = lifeWidth;
+      lifeEl.style.width = lifeWidth;
+      lifeEl.classList.toggle('low', life < 35);
+    }
+
+    if (last.gravity !== gravity) {
+      last.gravity = gravity;
+      gravEl.innerHTML = `GRAVITA <b>${gravity}</b>`;
+      gravEl.classList.toggle('up', game.gravity.sign < 0);
+    }
+
+    // The hotbar's five slots.
     HOTBAR.forEach((item, i) => {
       const el = slotEls[i];
       el.slot.classList.toggle('sel', game.run.slot === i);
@@ -205,9 +265,11 @@ export function createHud(uiRoot, canvas, actions) {
         const color = BLOCKS[item.block].color;
         el.icon.style.background = `rgb(${Math.round(color[0] * 255)}, ${Math.round(color[1] * 255)}, ${Math.round(color[2] * 255)})`;
         el.icon.style.border = `1px solid ${BLACK}`;
+        el.icon.style.height = '16px';
       } else if (item.kind === 'tnt') {
         el.icon.style.background = WHITE;
         el.icon.style.border = `2px solid ${RED}`;
+        el.icon.style.height = '16px';
       } else {
         el.icon.style.background = WHITE;
         el.icon.style.border = `1px solid ${BLACK}`;
@@ -216,14 +278,23 @@ export function createHud(uiRoot, canvas, actions) {
     });
 
     if (state.messageTimer > 0 && state.message !== '') {
-      messageEl.textContent = state.message;
+      text(messageEl, 'message', state.message);
       messageEl.style.opacity = '0.85';
     } else {
       messageEl.style.opacity = '0';
     }
+
+    if (state.bannerTimer > 0 && state.banner !== '') {
+      text(bannerEl, 'banner', state.banner);
+      bannerEl.style.opacity = String(Math.min(1, state.bannerTimer * 1.6));
+    } else {
+      bannerEl.style.opacity = '0';
+    }
+
+    hudLayer.classList.toggle('hurt', life < 35);
   }
 
-  function drawCrosshair() {
+  function drawCrosshair(game) {
     const cx = VIEW.width / 2;
     const cy = VIEW.height / 2;
     const gap = 5;
@@ -242,6 +313,26 @@ export function createHud(uiRoot, canvas, actions) {
       ctx.moveTo(cx, cy + gap);
       ctx.lineTo(cx, cy + gap + len);
       ctx.stroke();
+    }
+
+    // A hit flashes four short red ticks around the crosshair.
+    const hit = game.state.hitMarker;
+    if (hit > 0) {
+      const spread = 12;
+      ctx.strokeStyle = RED;
+      ctx.lineWidth = 2;
+      ctx.globalAlpha = Math.min(1, hit * 9);
+      ctx.beginPath();
+      ctx.moveTo(cx - spread - 4, cy - spread - 4);
+      ctx.lineTo(cx - spread, cy - spread);
+      ctx.moveTo(cx + spread + 4, cy - spread - 4);
+      ctx.lineTo(cx + spread, cy - spread);
+      ctx.moveTo(cx - spread - 4, cy + spread + 4);
+      ctx.lineTo(cx - spread, cy + spread);
+      ctx.moveTo(cx + spread + 4, cy + spread + 4);
+      ctx.lineTo(cx + spread, cy + spread);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
     }
   }
 
@@ -301,12 +392,36 @@ export function createHud(uiRoot, canvas, actions) {
     ctx.restore();
   }
 
+  /** The red edge of a wound, and the white frame of a shield. */
+  function drawState(game) {
+    const state = game.state;
+    const hurt = Math.max(0, (35 - state.health) / 35);
+    const strength = Math.min(1, hurt * 0.75 + state.damageFlash * 0.85);
+    if (strength > 0.01) {
+      const gradient = ctx.createRadialGradient(640, 360, 210, 640, 360, 780);
+      gradient.addColorStop(0, 'rgba(255,42,31,0)');
+      gradient.addColorStop(1, `rgba(255,42,31,${(0.6 * strength).toFixed(3)})`);
+      ctx.fillStyle = gradient;
+      ctx.fillRect(0, 0, VIEW.width, VIEW.height);
+    }
+
+    if (state.shield) {
+      const inset = 12 + Math.sin(state.time * 4.2) * 2;
+      ctx.strokeStyle = WHITE;
+      ctx.lineWidth = 2;
+      ctx.globalAlpha = 0.55 + Math.sin(state.time * 4.2) * 0.2;
+      ctx.strokeRect(inset, inset, VIEW.width - inset * 2, VIEW.height - inset * 2);
+      ctx.globalAlpha = 1;
+    }
+  }
+
   function frame(game) {
     ctx.clearRect(0, 0, VIEW.width, VIEW.height);
     const running = game.state.mode === 'play' || game.state.mode === 'paused';
     if (running) {
-      drawCrosshair();
+      drawCrosshair(game);
       if (game.run.slot === GUN_SLOT) drawWeapon(game);
+      drawState(game);
     }
     if (flashEl) flashEl.style.opacity = game.gravity.flash > 0 ? '0.85' : '0';
   }

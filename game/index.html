@@ -39,11 +39,21 @@
   .hud-tl { position: absolute; left: 32px; top: 26px; }
   .hud-score { font-size: 13px; letter-spacing: 4px; }
   .lifebar { margin-top: 9px; width: 220px; height: 8px; border: 1px solid rgba(244,244,240,0.55); padding: 1px; }
-  .life-fill { height: 100%; width: 100%; background: var(--white); }
+  .life-fill { height: 100%; width: 100%; background: var(--white); transition: width 90ms linear; }
+  .life-fill.low { background: var(--red); }
+  .hud-wave { margin-top: 8px; font-size: 11px; letter-spacing: 3px; opacity: 0.72; }
+  .hud-combo { margin-top: 4px; font-size: 11px; letter-spacing: 3px; color: var(--red); }
   .hud-tr { position: absolute; right: 32px; top: 26px; text-align: right; }
   .hud-ammo { font-size: 13px; letter-spacing: 3px; }
   .hud-grav { margin-top: 8px; font-size: 13px; letter-spacing: 3px; }
   .hud-grav b { font-size: 30px; line-height: 1; vertical-align: -5px; margin-left: 6px; font-weight: 400; }
+  .hud-grav.up b { color: var(--red); }
+  .hud-coins { margin-top: 6px; font-size: 11px; letter-spacing: 3px; opacity: 0.72; }
+  .hud-banner {
+    position: absolute; left: 50%; top: 126px; transform: translateX(-50%);
+    font-size: 26px; letter-spacing: 14px; white-space: nowrap;
+    opacity: 0; transition: opacity 140ms linear; text-shadow: 0 0 24px rgba(0,0,0,0.9);
+  }
   .hotbar { position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); display: flex; gap: 6px; }
   .slot { position: relative; width: 58px; height: 58px; border: 1px solid rgba(244,244,240,0.5); background: rgba(8,8,10,0.55); }
   .slot.sel { border: 2px solid var(--white); }
@@ -84,6 +94,7 @@
   .panel .menu { gap: 12px; }
   .panel .hint { margin-top: 26px; }
   .rows { display: flex; flex-direction: column; gap: 10px; text-align: left; }
+  .rows.narrow { width: 320px; margin: 0 auto 22px; }
   .row {
     display: flex; justify-content: space-between; gap: 20px;
     border-bottom: 1px solid rgba(244,244,240,0.16); padding-bottom: 8px;

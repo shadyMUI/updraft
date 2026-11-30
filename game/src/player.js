@@ -2,8 +2,12 @@
 // one axis at a time. Because the only gravity that is ever flipped is this body's own, the same
 // collision code walks a floor and a ceiling: jump pushes along the personal up, and "landing" is any
 // collision in the direction the body is being pulled.
+//
+// Three small forgivings make the body feel solid rather than slippery: a jump that lands a moment
+// after the ledge does (coyote time), a jump pressed a moment before the landing (buffer), and a step
+// up onto a single block when walking into one.
 
-import { PLAYER } from './config.js';
+import { PLAYER, JUMP } from './config.js';
 
 const HALF_W = PLAYER.width / 2;
 const HALF_H = PLAYER.height / 2;
@@ -59,6 +63,8 @@ export function createPlayer() {
     knockZ: 0,
     bobPhase: 0,
     bobAmount: 0,
+    coyote: 0,
+    buffer: 0,
 
     /** Stand on the low island's floor, near the middle, facing the void. */
     spawn(world) {
@@ -90,19 +96,8 @@ export function createPlayer() {
       player.knockZ = 0;
       player.bobPhase = 0;
       player.bobAmount = 0;
-    },
-
-    /** Put the body's middle at a point, with no velocity. Used by the staged scenes. */
-    put(x, y, z) {
-      player.pos.x = x;
-      player.pos.y = y;
-      player.pos.z = z;
-      player.vel.x = 0;
-      player.vel.y = 0;
-      player.vel.z = 0;
-      player.knockX = 0;
-      player.knockZ = 0;
-      player.onGround = false;
+      player.coyote = 0;
+      player.buffer = 0;
     },
 
     /** A shove away from a shard: decays over a few tenths of a second. */
@@ -119,7 +114,8 @@ export function createPlayer() {
 
     /**
      * One step: read the controls, accelerate toward the personal down, jump along the personal up,
-     * then move and resolve x, z and y in turn. Returns { fell } when the body leaves the world.
+     * then move and resolve x, z and y in turn. Returns { fell, impact } where impact is how fast the
+     * body arrived on the ground, for the dust the renderer kicks up.
      */
     update(dt, controls, world, sign) {
       const fx = Math.sin(player.yaw);
@@ -144,19 +140,59 @@ export function createPlayer() {
       player.vel.x = wishX + player.knockX;
       player.vel.z = wishZ + player.knockZ;
 
-      if (controls.jump && player.onGround) {
+      const grounded = player.onGround;
+      if (grounded) player.coyote = JUMP.coyote;
+      else if (player.coyote > 0) player.coyote = Math.max(0, player.coyote - dt);
+      if (controls.jumpPressed) player.buffer = JUMP.buffer;
+      else if (player.buffer > 0) player.buffer = Math.max(0, player.buffer - dt);
+
+      if (player.buffer > 0 && (grounded || player.coyote > 0)) {
         player.vel.y = PLAYER.jump * sign;
         player.onGround = false;
+        player.coyote = 0;
+        player.buffer = 0;
+        player.bobAmount = 0;
       }
+
       player.vel.y -= sign * PLAYER.gravity * dt;
       if (player.vel.y > PLAYER.maxFall) player.vel.y = PLAYER.maxFall;
       if (player.vel.y < -PLAYER.maxFall) player.vel.y = -PLAYER.maxFall;
 
-      moveAxis(world, player.pos, 0, player.vel.x * dt);
-      moveAxis(world, player.pos, 2, player.vel.z * dt);
+      const startX = player.pos.x;
+      const startY = player.pos.y;
+      const startZ = player.pos.z;
+      const dx = player.vel.x * dt;
+      const dz = player.vel.z * dt;
+
+      let blocked = moveAxis(world, player.pos, 0, dx);
+      blocked = moveAxis(world, player.pos, 2, dz) || blocked;
+
+      // Walk into a single block while standing: try the same move from one block higher, and keep it
+      // only if it gets the body further along than the pushed-back attempt did.
+      if (blocked && grounded && (dx !== 0 || dz !== 0)) {
+        const lowX = player.pos.x;
+        const lowY = player.pos.y;
+        const lowZ = player.pos.z;
+        player.pos.x = startX;
+        player.pos.y = startY;
+        player.pos.z = startZ;
+        moveAxis(world, player.pos, 1, JUMP.stepUp * sign);
+        moveAxis(world, player.pos, 0, dx);
+        moveAxis(world, player.pos, 2, dz);
+        const climbed = Math.hypot(player.pos.x - startX, player.pos.z - startZ);
+        const crawled = Math.hypot(lowX - startX, lowZ - startZ);
+        if (climbed < crawled + 0.05) {
+          player.pos.x = lowX;
+          player.pos.y = lowY;
+          player.pos.z = lowZ;
+        } else {
+          player.vel.y = 0;
+        }
+      }
 
       player.onGround = false;
       const amountY = player.vel.y * dt;
+      const impact = amountY * sign < 0 ? Math.abs(player.vel.y) : 0;
       const hitY = moveAxis(world, player.pos, 1, amountY);
       if (hitY) {
         if (amountY * sign < 0) player.onGround = true;
@@ -167,8 +203,8 @@ export function createPlayer() {
       player.bobPhase += dt * (walking ? 10 : 2);
       player.bobAmount += ((walking ? 1 : 0) - player.bobAmount) * Math.min(1, dt * 8);
 
-      if (player.pos.y < -6 || player.pos.y > 46) return { fell: true };
-      return { fell: false };
+      if (player.pos.y < -6 || player.pos.y > 46) return { fell: true, impact: 0 };
+      return { fell: false, impact: hitY ? impact : 0 };
     },
   };
   return player;

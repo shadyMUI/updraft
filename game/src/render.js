@@ -1,9 +1,14 @@
 // The renderer: plain WebGL2, no library, no texture and no UV. The world is one interleaved vertex
 // buffer rebuilt whenever a block changes, and only the faces with air in front of them are written
-// into it. Each face carries its flat shade in its vertex colour; the black edge of the diorama is a
-// second buffer of lines, drawn only where a face's border is not shared with another visible face,
-// so a flat white plain stays plain and every crease and silhouette gets its one-pixel black line.
-// Shards, TNT, tracers, particles and the targeted block's wireframe are rebuilt every frame.
+// into it. Each face carries its flat shade in its vertex colour, darkened per corner by the blocks
+// around that corner (ambient occlusion), so creases, pits and caverns read as volumes while the faces
+// stay flat. The black edge of the diorama is a second buffer of lines, drawn only where a face's
+// border is not shared with another visible face, so a flat white plain stays plain and every crease
+// and silhouette gets its one-pixel black line.
+//
+// Far colours fade into the background (a depth cue that gives the two islands their scale), ember and
+// lit TNT add a soft red glow, and shards, coins, tracers, particles and the targeted block's wireframe
+// are rebuilt every frame.
 
 import { BLOCKS, AIR, EMBER, SHADE, VIEW } from './config.js';
 
@@ -26,6 +31,15 @@ const FACES = [
 const WHITE = [0.9569, 0.9569, 0.9412];
 const BLACK = [0.0314, 0.0314, 0.0392];
 const RED = [1.0, 0.1647, 0.1216];
+const FOG = [0.0196, 0.0196, 0.0275];
+
+/** How a coin of each kind looks: body, rim, and how big it is. */
+const COIN_STYLE = {
+  heal: { body: RED, rim: WHITE, scale: 1 },
+  ammo: { body: WHITE, rim: BLACK, scale: 1 },
+  tnt: { body: BLACK, rim: RED, scale: 1.05 },
+  shield: { body: WHITE, rim: RED, scale: 1.2 },
+};
 
 const BG_VS = `#version 300 es
 in vec2 aPos;
@@ -55,18 +69,28 @@ in vec3 aColor;
 uniform mat4 uMVP;
 uniform float uPointSize;
 out vec3 vColor;
+out float vDepth;
 void main() {
   gl_Position = uMVP * vec4(aPos, 1.0);
   gl_PointSize = uPointSize;
   vColor = aColor;
+  vDepth = gl_Position.w;
 }`;
 
 const COLOR_FS = `#version 300 es
 precision highp float;
 in vec3 vColor;
+in float vDepth;
+uniform vec3 uFogColor;
+uniform float uFogNear;
+uniform float uFogFar;
+uniform float uFogAmount;
+uniform float uAlpha;
 out vec4 outColor;
 void main() {
-  outColor = vec4(vColor, 1.0);
+  float d = clamp((vDepth - uFogNear) / (uFogFar - uFogNear), 0.0, 1.0);
+  vec3 c = mix(vColor, uFogColor, d * uFogAmount);
+  outColor = vec4(c, uAlpha);
 }`;
 
 class FloatBuilder {
@@ -204,6 +228,11 @@ export function createRenderer(canvas) {
   const colorAttrib = gl.getAttribLocation(colorProgram, 'aColor');
   const uMVP = gl.getUniformLocation(colorProgram, 'uMVP');
   const uPointSize = gl.getUniformLocation(colorProgram, 'uPointSize');
+  const uFogColor = gl.getUniformLocation(colorProgram, 'uFogColor');
+  const uFogNear = gl.getUniformLocation(colorProgram, 'uFogNear');
+  const uFogFar = gl.getUniformLocation(colorProgram, 'uFogFar');
+  const uFogAmount = gl.getUniformLocation(colorProgram, 'uFogAmount');
+  const uAlpha = gl.getUniformLocation(colorProgram, 'uAlpha');
 
   const bgBuffer = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, bgBuffer);
@@ -215,6 +244,7 @@ export function createRenderer(canvas) {
   const dynLineBuffer = gl.createBuffer();
   const pointBuffer = gl.createBuffer();
   const burstBuffer = gl.createBuffer();
+  const glowBuffer = gl.createBuffer();
 
   const worldTris = new FloatBuilder(1 << 19);
   const worldLines = new FloatBuilder(1 << 17);
@@ -222,25 +252,32 @@ export function createRenderer(canvas) {
   const dynLines = new FloatBuilder(1 << 13);
   const points = new FloatBuilder(1 << 11);
   const bursts = new FloatBuilder(1 << 11);
+  const glow = new FloatBuilder(1 << 10);
 
   let meshVersion = -1;
   let worldTriCount = 0;
   let worldLineCount = 0;
+  const emberCells = [];
 
   gl.enable(gl.DEPTH_TEST);
   gl.depthFunc(gl.LEQUAL);
-      gl.disable(gl.CULL_FACE);
+  gl.disable(gl.CULL_FACE);
 
   function upload(buffer, builder) {
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     gl.bufferData(gl.ARRAY_BUFFER, builder.view(), gl.DYNAMIC_DRAW);
   }
 
-  function drawColor(buffer, count, mode, mvp, size) {
+  function drawColor(buffer, count, mode, mvp, size, fogAmount, alpha) {
     if (count === 0) return;
     gl.useProgram(colorProgram);
     gl.uniformMatrix4fv(uMVP, false, mvp);
     gl.uniform1f(uPointSize, size);
+    gl.uniform3f(uFogColor, FOG[0], FOG[1], FOG[2]);
+    gl.uniform1f(uFogNear, 26);
+    gl.uniform1f(uFogFar, 150);
+    gl.uniform1f(uFogAmount, fogAmount ?? 0);
+    gl.uniform1f(uAlpha, alpha ?? 1);
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     gl.enableVertexAttribArray(colorPos);
     gl.vertexAttribPointer(colorPos, 3, gl.FLOAT, false, 24, 0);
@@ -253,11 +290,14 @@ export function createRenderer(canvas) {
   function buildWorld(world) {
     worldTris.reset();
     worldLines.reset();
+    emberCells.length = 0;
+    const ao = [1, 1, 1, 1];
     for (let y = 0; y < world.sy; y += 1) {
       for (let z = 0; z < world.sz; z += 1) {
         for (let x = 0; x < world.sx; x += 1) {
           const id = world.get(x, y, z);
           if (id === AIR) continue;
+          if (id === EMBER) emberCells.push([x + 0.5, y + 0.5, z + 0.5]);
           const def = BLOCKS[id];
           const ember = id === EMBER;
           const base = def.color;
@@ -265,13 +305,27 @@ export function createRenderer(canvas) {
             const n = face.n;
             if (world.get(x + n[0], y + n[1], z + n[2]) !== AIR) continue;
             const shade = ember ? 1 : face.shade;
-            const r = base[0] * shade;
-            const g = base[1] * shade;
-            const b = base[2] * shade;
+
+            // Ambient occlusion: darken each corner by the blocks touching it in front of the face.
+            for (let k = 0; k < 4; k += 1) {
+              const e1 = face.en[(k + 3) % 4];
+              const e2 = face.en[k];
+              const s1 = world.solid(x + n[0] + e1[0], y + n[1] + e1[1], z + n[2] + e1[2]);
+              const s2 = world.solid(x + n[0] + e2[0], y + n[1] + e2[1], z + n[2] + e2[2]);
+              const corner = world.solid(x + n[0] + e1[0] + e2[0], y + n[1] + e1[1] + e2[1], z + n[2] + e1[2] + e2[2]);
+              let occlusion = 0;
+              if (s1) occlusion += 1;
+              if (s2) occlusion += 1;
+              if (s1 && s2) occlusion = 3;
+              else if (corner) occlusion += 1;
+              ao[k] = ember ? 1 : Math.max(0.55, 1 - occlusion * 0.15);
+            }
+
             for (const tri of TRIANGLES) {
               for (const k of tri) {
                 const p = face.v[k];
-                worldTris.vert(x + p[0], y + p[1], z + p[2], r, g, b);
+                const f = shade * ao[k];
+                worldTris.vert(x + p[0], y + p[1], z + p[2], base[0] * f, base[1] * f, base[2] * f);
               }
             }
             const ox = x + n[0] * 0.006;
@@ -337,6 +391,49 @@ export function createRenderer(canvas) {
     }
   }
 
+  /**
+   * A coin: an eight-sided disc standing on edge and turning about its vertical axis, so it shows its
+   * face and then its thin rim as it spins. The rim carries the coin's colour, which is what makes it
+   * readable at a distance.
+   */
+  function pushCoin(tris, lines, cx, cy, cz, radius, spin, body, rim) {
+    const sides = 8;
+    const half = radius * 0.2;
+    const cs = Math.cos(spin);
+    const sn = Math.sin(spin);
+    const at = (angle, depth) => {
+      const x = Math.cos(angle) * radius;
+      const y = Math.sin(angle) * radius;
+      return [cx + x * cs + depth * sn, cy + y, cz - x * sn + depth * cs];
+    };
+
+    for (let k = 0; k < sides; k += 1) {
+      const a0 = (k / sides) * Math.PI * 2;
+      const a1 = ((k + 1) / sides) * Math.PI * 2;
+      for (const [depth, shade] of [[half, 1], [-half, 0.7]]) {
+        const center = [cx + depth * sn, cy, cz + depth * cs];
+        const p0 = at(a0, depth);
+        const p1 = at(a1, depth);
+        tris.vert(center[0], center[1], center[2], body[0] * shade, body[1] * shade, body[2] * shade);
+        tris.vert(p0[0], p0[1], p0[2], body[0] * shade, body[1] * shade, body[2] * shade);
+        tris.vert(p1[0], p1[1], p1[2], body[0] * shade, body[1] * shade, body[2] * shade);
+      }
+
+      // The edge between the two faces, in the coin's own colour.
+      const f0 = at(a0, half);
+      const f1 = at(a1, half);
+      const b0 = at(a0, -half);
+      const b1 = at(a1, -half);
+      for (const p of [f0, f1, b0, f0, b1, b0]) {
+        tris.vert(p[0], p[1], p[2], rim[0] * 0.9, rim[1] * 0.9, rim[2] * 0.9);
+      }
+      lines.vert(f0[0], f0[1], f0[2], rim[0], rim[1], rim[2]);
+      lines.vert(f1[0], f1[1], f1[2], rim[0], rim[1], rim[2]);
+      lines.vert(f0[0], f0[1], f0[2], rim[0], rim[1], rim[2]);
+      lines.vert(b0[0], b0[1], b0[2], rim[0], rim[1], rim[2]);
+    }
+  }
+
   /** A red eye on the cube face that looks at the player. */
   function pushEye(tris, cx, cy, cz, size, toward) {
     const h = size / 2;
@@ -378,7 +475,6 @@ export function createRenderer(canvas) {
       meshVersion = world.version;
     }
 
-
     const cam = game.camera();
     const aspect = VIEW.width / VIEW.height;
     const proj = perspective((cam.fov * Math.PI) / 180, aspect, 0.06, 300);
@@ -414,19 +510,27 @@ export function createRenderer(canvas) {
 
     gl.enable(gl.DEPTH_TEST);
     gl.depthMask(true);
-    drawColor(worldTriBuffer, worldTriCount, gl.TRIANGLES, mvp, 1);
+    drawColor(worldTriBuffer, worldTriCount, gl.TRIANGLES, mvp, 1, 1);
 
     gl.depthMask(false);
-    drawColor(worldLineBuffer, worldLineCount, gl.LINES, mvp, 1);
+    drawColor(worldLineBuffer, worldLineCount, gl.LINES, mvp, 1, 0);
 
-    // The frame's moving things: shards, lit TNT, tracers and the targeted block's wireframe.
+    // The frame's moving things: shards, coins, lit TNT, tracers and the targeted block's wireframe.
     dynTris.reset();
     dynLines.reset();
     const eye = cam.eye;
     for (const shard of game.enemies.list) {
       const center = [shard.x, shard.y + shard.size / 2, shard.z];
-      pushCube(dynTris, dynLines, center[0], center[1], center[2], shard.size, BLACK, WHITE);
+      const body = shard.flash > 0 ? WHITE : BLACK;
+      pushCube(dynTris, dynLines, center[0], center[1], center[2], shard.size, body, WHITE);
       pushEye(dynTris, center[0], center[1], center[2], shard.size, [eye[0] - shard.x, 0, eye[2] - shard.z]);
+    }
+    for (const coin of game.pickups.list) {
+      const style = COIN_STYLE[coin.type] ?? COIN_STYLE.ammo;
+      if (coin.age > 26 && Math.floor(coin.age * 6) % 2 === 0) continue;
+      const bob = coin.settled ? Math.sin(coin.age * 2.6 + coin.spin) * 0.12 : 0;
+      const size = 0.22 * style.scale;
+      pushCoin(dynTris, dynLines, coin.x, coin.y + bob, coin.z, size, coin.spin, style.body, style.rim);
     }
     for (const tnt of game.tnts) {
       const flashing = Math.floor(tnt.fuse * 10) % 2 === 0;
@@ -489,14 +593,18 @@ export function createRenderer(canvas) {
     }
     upload(dynTriBuffer, dynTris);
     upload(dynLineBuffer, dynLines);
-    drawColor(dynTriBuffer, dynTris.n / 6, gl.TRIANGLES, mvp, 1);
-    drawColor(dynLineBuffer, dynLines.n / 6, gl.LINES, mvp, 1);
+    // Solid shards, coins and TNT write depth like the world does, or the far side of a cube shows
+    // through the near one; their outlines then go over the top of them.
+    gl.depthMask(true);
+    drawColor(dynTriBuffer, dynTris.n / 6, gl.TRIANGLES, mvp, 1, 1);
+    gl.depthMask(false);
+    drawColor(dynLineBuffer, dynLines.n / 6, gl.LINES, mvp, 1, 0);
 
     // The motes of the world's own gravity, and the sparks a death or a blast throws off.
     points.reset();
     for (const p of game.ambient) points.vert(p.x, p.y, p.z, WHITE[0], WHITE[1], WHITE[2]);
     upload(pointBuffer, points);
-    drawColor(pointBuffer, points.n / 6, gl.POINTS, mvp, 2.4);
+    drawColor(pointBuffer, points.n / 6, gl.POINTS, mvp, 2.4, 0.6);
 
     bursts.reset();
     for (const p of game.bursts) {
@@ -504,7 +612,25 @@ export function createRenderer(canvas) {
       bursts.vert(p.x, p.y, p.z, c[0], c[1], c[2]);
     }
     upload(burstBuffer, bursts);
-    drawColor(burstBuffer, bursts.n / 6, gl.POINTS, mvp, 3.4);
+    drawColor(burstBuffer, bursts.n / 6, gl.POINTS, mvp, 3.4, 0.4);
+
+    // Ember and lit TNT: a soft red glow, added to whatever is already there.
+    glow.reset();
+    const pulse = 0.6 + Math.sin(game.state.time * 3.4) * 0.25;
+    for (const cell of emberCells) {
+      glow.vert(cell[0], cell[1], cell[2], RED[0] * pulse, RED[1] * pulse * 0.5, RED[2] * pulse * 0.42);
+    }
+    for (const tnt of game.tnts) {
+      const heat = 1 - Math.max(0, Math.min(1, tnt.fuse / 1.2));
+      glow.vert(tnt.x, tnt.y, tnt.z, RED[0] * (0.5 + heat * 0.6), RED[1] * 0.22, RED[2] * 0.2);
+    }
+    if (glow.n > 0) {
+      upload(glowBuffer, glow);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+      drawColor(glowBuffer, glow.n / 6, gl.POINTS, mvp, 38, 0, 0.8);
+      gl.disable(gl.BLEND);
+    }
 
     gl.depthMask(true);
   }

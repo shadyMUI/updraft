@@ -8,6 +8,7 @@ export function createInput(canvas) {
   const edges = {
     dig: 0,
     place: 0,
+    jumpPressed: 0,
     slot: -1,
     flip: 0,
     reload: 0,
@@ -28,6 +29,7 @@ export function createInput(canvas) {
   function resetEdges() {
     edges.dig = 0;
     edges.place = 0;
+    edges.jumpPressed = 0;
     edges.slot = -1;
     edges.flip = 0;
     edges.reload = 0;
@@ -52,6 +54,7 @@ export function createInput(canvas) {
     else if (code === 'Digit3') edges.slot = 2;
     else if (code === 'Digit4') edges.slot = 3;
     else if (code === 'Digit5') edges.slot = 4;
+    else if (code === 'Space') edges.jumpPressed = 1;
     else if (code === 'KeyR') edges.reload = 1;
     else if (code === 'KeyP' || code === 'Escape') edges.pause = 1;
     else if (code === 'Enter' || code === 'NumpadEnter') edges.confirm = 1;
@@ -156,6 +159,7 @@ export function createInput(canvas) {
         moveX: (held.has('KeyD') ? 1 : 0) - (held.has('KeyA') ? 1 : 0),
         moveZ: (held.has('KeyW') ? 1 : 0) - (held.has('KeyS') ? 1 : 0),
         jump: held.has('Space'),
+        jumpPressed: edges.jumpPressed,
         fireHeld,
         dig: edges.dig,
         place: edges.place,

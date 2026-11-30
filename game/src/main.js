@@ -62,8 +62,6 @@ function openCommands() {
 
 function startRun() {
   game.startRun();
-  game.message('SHIFT GRAVITÀ · CLICK SPARA · 4 TNT');
-  game.state.messageTimer = 4;
   screen = 'play';
   input.setEnabled(true);
   input.reset();
@@ -157,6 +155,7 @@ function frame(now) {
           slot: -1,
           flip: 0,
           reload: 0,
+          jumpPressed: 0,
           pause: 0,
           confirm: 0,
           up: 0,

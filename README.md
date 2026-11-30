@@ -4,6 +4,8 @@ Un sandbox voxel in prima persona, in bianco, nero e rosso, dove **la gravità �
 
 Due isole speculari sospese nel vuoto — una sopra, una sotto — separate da una fascia di nero. Tu sei l'unica cosa che può ribaltare il proprio verso: premi **Shift** e cadi verso l'alto, cammini sul soffitto dell'isola capovolta, mentre i nemici restano a terra, incapaci di seguirti. Da lassù li guardi, li conti e li colpisci.
 
+Otto ondate, quattro tipi di monete, un moltiplicatore per chi non perde il ritmo.
+
 ![Schermata iniziale](screenshots/1-menu.jpg)
 ![Combattimento](screenshots/2-combat.jpg)
 
@@ -29,7 +31,28 @@ Ogni regola del sandbox resta al suo posto — scavi, piazzi, la sabbia cade, il
 | `P` / `Esc` | Pausa |
 | `Invio` | Conferma nei menu |
 
-Obiettivo: **1500 punti**, 100 per ogni shard abbattuto. Se la vita arriva a zero o cadi nel vuoto, hai perso — `Invio` per ricominciare.
+## Come si gioca
+
+Sopravvivi a **otto ondate**. Ogni ondata è più grande della precedente e mescola tre tipi di nemico:
+
+| Nemico | Colpi | Comportamento | Punti |
+| --- | --- | --- | --- |
+| **Shard** | 1 | Il cubo nero con l'occhio rosso, 3,2 unità/s | 100 |
+| **Scattante** | 1 | Piccolo e veloce, 4,8 unità/s: arriva prima | 150 |
+| **Bruto** | 2 | Grosso, lento, incassa il primo colpo e continua | 200 |
+
+Uccidere in rapida successione (entro 2,4 s) alza il moltiplicatore fino a **×2**: è lì che si fa il punteggio.
+
+I nemici lasciano cadere **monete**: si raccolgono camminandoci vicino — sono calamitate — e servono tutte a restare vivo.
+
+| Moneta | Effetto |
+| --- | --- |
+| **Cura** (rossa) | +25 vita |
+| **Munizioni** (bianca) | +24 colpi in riserva |
+| **TNT** (nera, bordo rosso) | +1 carica |
+| **Scudo** (bianca, bordo rosso) | assorbe il prossimo colpo |
+
+Sotto i 35 di vita lo schermo si tinge di rosso ai bordi. Se la vita arriva a zero o cadi nel vuoto, la partita finisce; `Invio` per ricominciare, `T` per tornare al titolo. Il record della sessione resta salvato nel browser.
 
 ## Giocare in locale
 
@@ -40,7 +63,7 @@ node serve.mjs
 # poi apri http://localhost:8080
 ```
 
-Nessuna dipendenza, nessuna build, nessuna installazione: un solo Node 18+ e il file `serve.mjs` (40 righe) che serve la cartella `game/`.
+Nessuna dipendenza, nessuna build, nessuna installazione: un solo Node 18+ e il file `serve.mjs` (45 righe) che serve la cartella `game/`.
 
 ## Pubblicarlo
 
@@ -51,8 +74,9 @@ Aggiungi `?seed=N` all'URL per fissare il mondo (es. `game/?seed=7`): entrambe l
 ## Com'è fatto
 
 - **WebGL2 puro**, zero dipendenze, zero asset: nessuna texture, nessun modello, nessun suono, nessuna richiesta di rete. Tutta la geometria è generata in codice.
-- **12 moduli ES** sotto `game/src` (2.795 righe), uno per responsabilità: `world` (volume e blocchi), `render` (un solo VBO, solo le facce visibili), `player` (corpo e gravità personale), `weapons`, `enemies`, `hud`, `game` (regole e stato).
+- **13 moduli ES** sotto `game/src` (3.455 righe), uno per responsabilità: `world` (volume, blocchi e sabbia che cade), `render` (un solo VBO, solo le facce visibili), `player` (corpo, gravità personale, coyote time e scalino), `weapons`, `enemies`, `pickups`, `hud`, `game` (regole e stato).
 - **Un'idea visiva, tre colori**: facce piatte con shade fissa e spigolo nero — un diorama di carta sospeso nel buio — e il rosso riservato al pericolo, così colore e minaccia coincidono.
+- **Luce a costo zero**: occlusione ambientale calcolata per vertice quando il mondo cambia, foschia di profondità verso il nero di fondo, bagliore additivo su ember, TNT e monete.
 - **Determinismo**: `?seed=N` fissa mondo e ondate, quindi una partita si può rigiocare e condividere.
 
 ## Limiti noti
