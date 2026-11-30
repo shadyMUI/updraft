@@ -1,5 +1,7 @@
 # UPDRAFT
 
+**▶ [Gioca ora](https://shadymui.github.io/updraft/)** — nessuna installazione, si apre nel browser.
+
 Un sandbox voxel in prima persona, in bianco, nero e rosso, dove **la gravità è solo tua**.
 
 Due isole speculari sospese nel vuoto — una sopra, una sotto — separate da una fascia di nero. Tu sei l'unica cosa che può ribaltare il proprio verso: premi **Shift** e cadi verso l'alto, cammini sul soffitto dell'isola capovolta, mentre i nemici restano a terra, incapaci di seguirti. Da lassù li guardi, li conti e li colpisci.
