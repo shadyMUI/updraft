@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>UPDRAFT — la gravità è solo tua</title>
+<style>
+  :root { --white: #f4f4f0; --black: #08080a; --red: #ff2a1f; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--black); }
+  body {
+    font-family: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+    color: var(--white);
+    user-select: none;
+  }
+  body.playing { cursor: none; }
+  #stage {
+    position: fixed; left: 50%; top: 50%;
+    width: 1280px; height: 720px;
+    transform: translate(-50%, -50%);
+    background: var(--black);
+    overflow: hidden;
+  }
+  #game, #hud { position: absolute; inset: 0; width: 1280px; height: 720px; display: block; }
+  #hud { pointer-events: none; }
+  #vignette {
+    position: absolute; inset: 0; pointer-events: none;
+    background: radial-gradient(ellipse at 50% 50%, rgba(0,0,0,0) 42%, rgba(0,0,0,0.55) 100%);
+  }
+  #flash {
+    position: absolute; inset: 0; pointer-events: none;
+    background: var(--white); opacity: 0; transition: opacity 60ms linear;
+  }
+  #ui { position: absolute; inset: 0; pointer-events: none; }
+
+  .hud-layer { position: absolute; inset: 0; opacity: 0; transition: opacity 120ms linear; }
+  .hud-layer.on { opacity: 1; }
+  .hud-tl { position: absolute; left: 32px; top: 26px; }
+  .hud-score { font-size: 13px; letter-spacing: 4px; }
+  .lifebar { margin-top: 9px; width: 220px; height: 8px; border: 1px solid rgba(244,244,240,0.55); padding: 1px; }
+  .life-fill { height: 100%; width: 100%; background: var(--white); }
+  .hud-tr { position: absolute; right: 32px; top: 26px; text-align: right; }
+  .hud-ammo { font-size: 13px; letter-spacing: 3px; }
+  .hud-grav { margin-top: 8px; font-size: 13px; letter-spacing: 3px; }
+  .hud-grav b { font-size: 30px; line-height: 1; vertical-align: -5px; margin-left: 6px; font-weight: 400; }
+  .hotbar { position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); display: flex; gap: 6px; }
+  .slot { position: relative; width: 58px; height: 58px; border: 1px solid rgba(244,244,240,0.5); background: rgba(8,8,10,0.55); }
+  .slot.sel { border: 2px solid var(--white); }
+  .slot-key { position: absolute; left: 5px; top: 3px; font-size: 9px; letter-spacing: 1px; opacity: 0.65; }
+  .slot-count { position: absolute; right: 5px; bottom: 3px; font-size: 11px; letter-spacing: 1px; }
+  .slot-icon { position: absolute; left: 50%; top: 50%; width: 16px; height: 16px; transform: translate(-50%, -50%); display: block; }
+  .hud-message {
+    position: absolute; left: 50%; bottom: 96px; transform: translateX(-50%);
+    font-size: 11px; letter-spacing: 4px; opacity: 0; transition: opacity 120ms linear; white-space: nowrap;
+  }
+
+  .overlay { position: absolute; inset: 0; display: none; }
+  .overlay.on { display: flex; align-items: center; justify-content: center; pointer-events: auto; }
+  .overlay.shallow { background: rgba(0, 0, 0, 0.45); }
+  .overlay.deep { background: rgba(0, 0, 0, 0.62); }
+  .title-wrap { text-align: center; }
+  .title-wrap h1 { margin: 0 0 14px 26px; font-size: 86px; font-weight: 400; letter-spacing: 26px; line-height: 1; }
+  .sub { margin: 0 0 54px; font-size: 12px; letter-spacing: 8px; opacity: 0.72; }
+  .menu { display: flex; flex-direction: column; align-items: center; gap: 14px; }
+  .btn {
+    width: 360px; height: 56px;
+    border: 2px solid var(--white); background: transparent; color: var(--white);
+    font-family: inherit; font-size: 15px; letter-spacing: 7px; text-transform: uppercase;
+    cursor: pointer; transition: background 100ms linear, color 100ms linear;
+  }
+  .btn.solid { background: var(--white); color: var(--black); }
+  .btn:hover, .btn.sel { background: var(--white); color: var(--black); }
+  .btn.solid { background: var(--white); color: var(--black); }
+  .btn.solid:hover { background: var(--black); color: var(--white); }
+  .btn.sel { outline: 2px solid var(--white); outline-offset: 4px; }
+  .hint { margin-top: 34px; font-size: 10px; letter-spacing: 4px; opacity: 0.6; }
+  .panel {
+    width: 560px; padding: 34px 40px 30px;
+    border: 1px solid rgba(244,244,240,0.4); background: rgba(8,8,10,0.92);
+    text-align: center;
+  }
+  .panel h2 { margin: 0 0 24px; font-size: 22px; font-weight: 400; letter-spacing: 10px; }
+  .panel .menu { gap: 12px; }
+  .panel .hint { margin-top: 26px; }
+  .rows { display: flex; flex-direction: column; gap: 10px; text-align: left; }
+  .row {
+    display: flex; justify-content: space-between; gap: 20px;
+    border-bottom: 1px solid rgba(244,244,240,0.16); padding-bottom: 8px;
+    font-size: 12px; letter-spacing: 2px;
+  }
+  .row span:last-child { opacity: 0.8; text-align: right; }
+  .end .rows { margin: 0 auto; width: 380px; }
+  .end .hint { margin-top: 30px; }
+  .webgl-error {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    background: var(--black); color: var(--white); padding: 40px; text-align: center;
+    font-size: 13px; letter-spacing: 3px; pointer-events: auto;
+  }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="game" width="1280" height="720" aria-label="UPDRAFT, a first-person voxel diorama of two islands where only the player's gravity turns over"></canvas>
+  <canvas id="hud" width="1280" height="720"></canvas>
+  <div id="vignette"></div>
+  <div id="flash"></div>
+  <div id="ui"></div>
+</div>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
