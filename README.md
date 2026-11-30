@@ -63,7 +63,7 @@ node serve.mjs
 # poi apri http://localhost:8080
 ```
 
-Nessuna dipendenza, nessuna build, nessuna installazione: un solo Node 18+ e il file `serve.mjs` (45 righe) che serve la cartella `game/`.
+Nessuna dipendenza, nessuna build, nessuna installazione: un solo Node 18+ e il file `serve.mjs` (53 righe) che serve la cartella `game/`.
 
 ## Pubblicarlo
 
