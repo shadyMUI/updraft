@@ -33,8 +33,12 @@ export function createPickups() {
     });
   }
 
-  /** Every coin a step: magnet, fall, rest, expire. Calls onGrab(type) for each one taken. */
-  function update(dt, world, player, onGrab) {
+  /**
+   * Every coin a step: magnet, fall, rest, expire. Calls onGrab(type) for each one taken. `magnetScale`
+   * widens the pull while the body is upside down, so a flip sweeps the floor of what it dropped.
+   */
+  function update(dt, world, player, onGrab, magnetScale = 1) {
+    const magnet = PICKUP.magnet * magnetScale;
     for (let i = list.length - 1; i >= 0; i -= 1) {
       const coin = list[i];
       coin.age += dt;
@@ -55,7 +59,7 @@ export function createPickups() {
         onGrab(coin.type, coin);
         continue;
       }
-      if (dist < PICKUP.magnet) {
+      if (dist < magnet) {
         const k = Math.min(1, (PICKUP.speed * dt) / (dist || 1));
         coin.x += dx * k;
         coin.y += dy * k;

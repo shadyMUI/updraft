@@ -1,4 +1,4 @@
-// The world: one 56 x 40 x 56 volume holding two mirrored islands, a low one to stand on and a high
+// The world: one 72 x 48 x 72 volume holding two mirrored islands, a low one to stand on and a high
 // one to walk under, with a band of empty void between them. Every column of an island is filled from
 // its outer face inward, the island's whole rim is the indestructible black rind, and the seed decides
 // the outline, the surface height, the caverns and the ember pools. Nothing here knows about the
@@ -8,7 +8,7 @@ import { AIR, TURF, CLAY, SLATE, GRIT, EMBER, RIND, WORLD, FALL_EVERY } from './
 import { createRandom, between, makeNoise } from './random.js';
 
 const { sx, sy, sz } = WORLD;
-const LOW_LIMIT = 20; // the low island lives below this row, the high one above it
+const LOW_LIMIT = Math.floor(sy / 2); // the low island lives below this row, the high one above it
 const CENTER = sx / 2;
 
 const index = (x, y, z) => x + sx * (z + sz * y);
@@ -20,6 +20,7 @@ export function createWorld(seed) {
   const state = { version: 0 };
   let gritClock = 0;
   let spawnCache = null;
+  let airCache = null;
 
   function get(x, y, z) {
     if (!insideVolume(x, y, z)) return AIR;
@@ -90,6 +91,26 @@ export function createWorld(seed) {
     return points;
   }
 
+  /** Every column of open air above the low island: where the flyers come in. */
+  function airSpawnPoints() {
+    if (airCache !== null && airCache.version === state.version) return airCache.points;
+    const points = [];
+    for (let z = 4; z < sz - 4; z += 2) {
+      for (let x = 4; x < sx - 4; x += 2) {
+        const ground = lowSurfaceAt(x, z);
+        if (ground < 5) continue;
+        for (let y = ground + 4; y <= ground + 7 && y < LOW_LIMIT - 2; y += 1) {
+          if (get(x, y, z) === AIR && get(x, y + 1, z) === AIR) {
+            points.push({ x: x + 0.5, y, z: z + 0.5 });
+            break;
+          }
+        }
+      }
+    }
+    airCache = { version: state.version, points };
+    return points;
+  }
+
   /**
    * Let the loose blocks fall one cell with the world's gravity, one step every 0.12 s, whatever the
    * player's own gravity is doing. Grit that comes to rest on ember hardens into slate.
@@ -143,6 +164,8 @@ export function createWorld(seed) {
     lowSurfaceAt,
     highSurfaceAt,
     surfaceSpawnPoints,
+    airSpawnPoints,
+    lowLimit: LOW_LIMIT,
     settleGrit,
     get version() {
       return state.version;
@@ -177,8 +200,8 @@ function generate(world) {
       if (!inside(x, z)) continue;
       const u = (x + 0.5) / sx;
       const v = (z + 0.5) / sz;
-      const low = 13 + Math.min(3, Math.floor(heightNoise(u * 1.8 + 0.2, v * 1.8 + 0.6) * 4));
-      const high = 24 + Math.min(3, Math.floor(heightNoise(u * 1.8 + 0.55, v * 1.8 + 0.15) * 4));
+      const low = LOW_LIMIT - 8 + Math.min(4, Math.floor(heightNoise(u * 1.8 + 0.2, v * 1.8 + 0.6) * 5));
+      const high = LOW_LIMIT + 4 + Math.min(4, Math.floor(heightNoise(u * 1.8 + 0.55, v * 1.8 + 0.15) * 5));
       lowTop[z * sx + x] = low;
       highBottom[z * sx + x] = high;
 
@@ -243,18 +266,18 @@ function generate(world) {
   ];
   for (const [ox, oz] of sides) {
     for (let attempt = 0; attempt < 14; attempt += 1) {
-      const cx = Math.round(CENTER + ox * 15 + between(rand, -3, 3));
+      const cx = Math.round(CENTER + ox * CENTER * 0.54 + between(rand, -4, 4));
       const cz = Math.round(CENTER + oz * 15 + between(rand, -3, 3));
       if (makePool(world, cx, cz, true)) break;
     }
     for (let attempt = 0; attempt < 14; attempt += 1) {
-      const cx = Math.round(CENTER + ox * 15 + between(rand, -3, 3));
+      const cx = Math.round(CENTER + ox * CENTER * 0.54 + between(rand, -4, 4));
       const cz = Math.round(CENTER + oz * 15 + between(rand, -3, 3));
       if (makePool(world, cx, cz, false)) break;
     }
   }
-  makePool(world, between(rand, 24, 31), between(rand, 24, 31), true);
-  makePool(world, between(rand, 24, 31), between(rand, 24, 31), false);
+  makePool(world, between(rand, CENTER - 4, CENTER + 4), between(rand, CENTER - 4, CENTER + 4), true);
+  makePool(world, between(rand, CENTER - 4, CENTER + 4), between(rand, CENTER - 4, CENTER + 4), false);
 }
 
 function carveCaves(world, rand, heights, low) {

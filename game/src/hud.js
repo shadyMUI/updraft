@@ -32,6 +32,7 @@ export function createHud(uiRoot, canvas, actions) {
   let slotEls = [];
   let scoreEl;
   let lifeEl;
+  let fuelEl;
   let ammoEl;
   let gravEl;
   let coinsEl;
@@ -39,6 +40,9 @@ export function createHud(uiRoot, canvas, actions) {
   let comboEl;
   let messageEl;
   let bannerEl;
+  let bossEl;
+  let bossNameEl;
+  let bossFillEl;
   let hudLayer;
   let overlay;
   let flashEl;
@@ -53,6 +57,7 @@ export function createHud(uiRoot, canvas, actions) {
       <div class="hud-tl">
         <div class="hud-score" id="hud-score">PUNTI 0000</div>
         <div class="lifebar"><div class="life-fill" id="hud-life"></div></div>
+        <div class="fuelbar"><div class="fuel-fill" id="hud-fuel"></div></div>
         <div class="hud-wave" id="hud-wave"></div>
         <div class="hud-combo" id="hud-combo"></div>
       </div>
@@ -60,6 +65,10 @@ export function createHud(uiRoot, canvas, actions) {
         <div class="hud-ammo" id="hud-ammo">COLPI 40/200</div>
         <div class="hud-grav" id="hud-grav">GRAVITA <b>▼</b></div>
         <div class="hud-coins" id="hud-coins">MONETE 0</div>
+      </div>
+      <div class="bossbar" id="hud-boss">
+        <div class="boss-name" id="hud-boss-name"></div>
+        <div class="boss-track"><div class="boss-fill" id="hud-boss-fill"></div></div>
       </div>
       <div class="hotbar" id="hud-hotbar"></div>
       <div class="hud-banner" id="hud-banner"></div>
@@ -69,6 +78,7 @@ export function createHud(uiRoot, canvas, actions) {
 
     scoreEl = hudLayer.querySelector('#hud-score');
     lifeEl = hudLayer.querySelector('#hud-life');
+    fuelEl = hudLayer.querySelector('#hud-fuel');
     ammoEl = hudLayer.querySelector('#hud-ammo');
     gravEl = hudLayer.querySelector('#hud-grav');
     coinsEl = hudLayer.querySelector('#hud-coins');
@@ -76,6 +86,9 @@ export function createHud(uiRoot, canvas, actions) {
     comboEl = hudLayer.querySelector('#hud-combo');
     messageEl = hudLayer.querySelector('#hud-message');
     bannerEl = hudLayer.querySelector('#hud-banner');
+    bossEl = hudLayer.querySelector('#hud-boss');
+    bossNameEl = hudLayer.querySelector('#hud-boss-name');
+    bossFillEl = hudLayer.querySelector('#hud-boss-fill');
 
     const bar = hudLayer.querySelector('#hud-hotbar');
     slotEls = HOTBAR.map((item, i) => {
@@ -154,7 +167,8 @@ export function createHud(uiRoot, canvas, actions) {
           <div class="rows">
             ${row('WASD', 'MUOVI')}
             ${row('SPAZIO', 'SALTA')}
-            ${row('SHIFT', 'INVERTI GRAVITÀ')}
+            ${row('SPAZIO IN ARIA', 'JETPACK')}
+            ${row('SHIFT', 'INVERTI · ONDA D\'URTO')}
             ${row('CLICK SINISTRO', 'SPARA / SCAVA')}
             ${row('CLICK DESTRO', 'PIAZZA')}
             ${row('1 - 5', 'HOTBAR')}
@@ -245,6 +259,14 @@ export function createHud(uiRoot, canvas, actions) {
       lifeEl.classList.toggle('low', life < 35);
     }
 
+    const fuel = Math.max(0, Math.min(100, (game.player.fuel / 100) * 100));
+    const fuelWidth = `${fuel}%`;
+    if (last.fuel !== fuelWidth) {
+      last.fuel = fuelWidth;
+      fuelEl.style.width = fuelWidth;
+      fuelEl.classList.toggle('empty', fuel < 12);
+    }
+
     if (last.gravity !== gravity) {
       last.gravity = gravity;
       gravEl.innerHTML = `GRAVITA <b>${gravity}</b>`;
@@ -276,6 +298,22 @@ export function createHud(uiRoot, canvas, actions) {
         el.icon.style.height = '6px';
       }
     });
+
+    // The boss: its name over a bar that drains with it.
+    const bossName = state.bossName ?? '';
+    if (last.boss !== bossName) {
+      last.boss = bossName;
+      bossEl.classList.toggle('on', bossName !== '');
+      bossNameEl.textContent = bossName;
+    }
+    if (bossName) {
+      const pct = state.bossMax > 0 ? Math.max(0, (state.bossHp / state.bossMax) * 100) : 0;
+      const width = `${pct}%`;
+      if (last.bossWidth !== width) {
+        last.bossWidth = width;
+        bossFillEl.style.width = width;
+      }
+    }
 
     if (state.messageTimer > 0 && state.message !== '') {
       text(messageEl, 'message', state.message);

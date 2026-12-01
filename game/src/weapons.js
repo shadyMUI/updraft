@@ -94,8 +94,9 @@ export function raycast(world, shards, origin, dir, reach) {
   }
   for (const shard of shards) {
     const half = shard.size / 2;
+    const tall = shard.height ?? shard.size;
     const min = [shard.x - half, shard.y, shard.z - half];
-    const max = [shard.x + half, shard.y + shard.size, shard.z + half];
+    const max = [shard.x + half, shard.y + tall, shard.z + half];
     const t = rayBox(origin, dir, min, max);
     if (t === null || t < 0 || t > reach) continue;
     if (best !== null && t >= best.dist) continue;

@@ -27,6 +27,7 @@ let input = null;
 let screen = 'title';
 let accumulator = 0;
 let last = performance.now();
+let pending = blankEdges();
 
 const actions = {
   start: startRun,
@@ -46,6 +47,7 @@ fit();
 
 function showTitle() {
   game.reset(game.seed);
+  pending = blankEdges();
   game.state.mode = MODE.TITLE;
   screen = 'title';
   input.setEnabled(false);
@@ -62,6 +64,7 @@ function openCommands() {
 
 function startRun() {
   game.startRun();
+  pending = blankEdges();
   screen = 'play';
   input.setEnabled(true);
   input.reset();
@@ -134,44 +137,70 @@ function handleMenus(controls) {
   }
 }
 
+/**
+ * A frame reads the input once but may not advance the simulation at all (a 144 Hz screen against a
+ * 60 Hz step). An edge read on such a frame used to be thrown away, which is why a key press or a wheel
+ * notch sometimes did nothing: every edge is gathered here and spent only by the step that consumes it.
+ */
+function blankEdges() {
+  return {
+    moveX: 0,
+    moveZ: 0,
+    jump: false,
+    fireHeld: false,
+    dig: 0,
+    place: 0,
+    jumpPressed: 0,
+    slot: -1,
+    flip: 0,
+    reload: 0,
+    pause: 0,
+    confirm: 0,
+    up: 0,
+    down: 0,
+    title: 0,
+    wheel: 0,
+    lookX: 0,
+    lookY: 0,
+  };
+}
+
+const SUMMED = ['dig', 'place', 'jumpPressed', 'flip', 'reload', 'pause', 'confirm', 'up', 'down', 'title', 'wheel', 'lookX', 'lookY'];
+
+function gather(target, frame) {
+  for (const key of SUMMED) target[key] += frame[key];
+  if (frame.slot >= 0) target.slot = frame.slot;
+  target.moveX = frame.moveX;
+  target.moveZ = frame.moveZ;
+  target.jump = frame.jump;
+  target.fireHeld = frame.fireHeld;
+}
+
+function withoutEdges(controls) {
+  return { ...controls, dig: 0, place: 0, slot: -1, flip: 0, reload: 0, jumpPressed: 0, pause: 0, confirm: 0, up: 0, down: 0, title: 0, wheel: 0, lookX: 0, lookY: 0 };
+}
+
 function frame(now) {
   requestAnimationFrame(frame);
   const dt = Math.min((now - last) / 1000, MAX_FRAME);
   last = now;
 
-  const controls = input.consume();
-  handleMenus(controls);
+  gather(pending, input.consume());
 
   accumulator += dt;
-  let first = true;
+  let stepped = false;
   let guard = 0;
+  if (accumulator >= STEP) handleMenus(pending);
   while (accumulator >= STEP && guard < 8) {
-    const stepControls = first
-      ? controls
-      : {
-          ...controls,
-          dig: 0,
-          place: 0,
-          slot: -1,
-          flip: 0,
-          reload: 0,
-          jumpPressed: 0,
-          pause: 0,
-          confirm: 0,
-          up: 0,
-          down: 0,
-          title: 0,
-          wheel: 0,
-          lookX: 0,
-          lookY: 0,
-        };
+    const stepControls = stepped ? withoutEdges(pending) : pending;
     game.step(STEP, stepControls);
-    first = false;
+    stepped = true;
     accumulator -= STEP;
     guard += 1;
     if (game.state.mode === MODE.WON && screen === 'play') enterEnd('won');
     else if (game.state.mode === MODE.LOST && screen === 'play') enterEnd('lost');
   }
+  if (stepped) pending = blankEdges();
   if (accumulator > STEP * 8) accumulator = 0;
 
   renderer.draw(game);

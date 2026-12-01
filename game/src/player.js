@@ -5,9 +5,13 @@
 //
 // Three small forgivings make the body feel solid rather than slippery: a jump that lands a moment
 // after the ledge does (coyote time), a jump pressed a moment before the landing (buffer), and a step
-// up onto a single block when walking into one.
+// up onto a single block when walking into one. Held in the air, the jump becomes the jetpack.
+//
+// While the gravity is inverted the camera rolls over, so the axis the player sees as "right" is the
+// world's left: every lateral input and the mouse turn are multiplied by the sign, or the body would
+// strafe the wrong way upside down.
 
-import { PLAYER, JUMP } from './config.js';
+import { PLAYER, JUMP, JETPACK } from './config.js';
 
 const HALF_W = PLAYER.width / 2;
 const HALF_H = PLAYER.height / 2;
@@ -65,6 +69,8 @@ export function createPlayer() {
     bobAmount: 0,
     coyote: 0,
     buffer: 0,
+    fuel: JETPACK.fuel,
+    jetting: false,
 
     /** Stand on the low island's floor, near the middle, facing the void. */
     spawn(world) {
@@ -98,6 +104,8 @@ export function createPlayer() {
       player.bobAmount = 0;
       player.coyote = 0;
       player.buffer = 0;
+      player.fuel = JETPACK.fuel;
+      player.jetting = false;
     },
 
     /** A shove away from a shard: decays over a few tenths of a second. */
@@ -131,8 +139,8 @@ export function createPlayer() {
       if (len > 0.001) {
         mx /= len;
         mz /= len;
-        wishX = (fx * mz + rx * mx) * PLAYER.speed;
-        wishZ = (fz * mz + rz * mx) * PLAYER.speed;
+        wishX = (fx * mz + rx * mx * sign) * PLAYER.speed;
+        wishZ = (fz * mz + rz * mx * sign) * PLAYER.speed;
       }
 
       player.knockX *= Math.exp(-dt * 7);
@@ -155,6 +163,18 @@ export function createPlayer() {
       }
 
       player.vel.y -= sign * PLAYER.gravity * dt;
+
+      // The jetpack: held jump away from the ground, along the personal up, while there is fuel.
+      const rise = player.vel.y * sign;
+      if (controls.jump && !grounded && player.coyote <= 0 && player.fuel > 0 && rise < JETPACK.maxRise) {
+        player.vel.y += sign * JETPACK.thrust * dt;
+        player.fuel = Math.max(0, player.fuel - JETPACK.drain * dt);
+        player.jetting = true;
+      } else {
+        player.jetting = false;
+      }
+      if (grounded) player.fuel = Math.min(JETPACK.fuel, player.fuel + JETPACK.refill * dt);
+
       if (player.vel.y > PLAYER.maxFall) player.vel.y = PLAYER.maxFall;
       if (player.vel.y < -PLAYER.maxFall) player.vel.y = -PLAYER.maxFall;
 
@@ -203,7 +223,7 @@ export function createPlayer() {
       player.bobPhase += dt * (walking ? 10 : 2);
       player.bobAmount += ((walking ? 1 : 0) - player.bobAmount) * Math.min(1, dt * 8);
 
-      if (player.pos.y < -6 || player.pos.y > 46) return { fell: true, impact: 0 };
+      if (player.pos.y < -6 || player.pos.y > world.sy + 6) return { fell: true, impact: 0 };
       return { fell: false, impact: hitY ? impact : 0 };
     },
   };

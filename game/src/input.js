@@ -22,6 +22,7 @@ export function createInput(canvas) {
     lookY: 0,
   };
   let fireHeld = false;
+  let wheelAcc = 0;
   let enabled = false;
   let locked = false;
   let onUnlock = null;
@@ -89,10 +90,24 @@ export function createInput(canvas) {
     edges.lookY += event.movementY || 0;
   }
 
+  /**
+   * The wheel: one notch, one slot. A mouse reports a hundred pixels a notch and a trackpad reports many
+   * tiny deltas, so the raw delta is gathered and spent in whole notches instead of once per event.
+   */
   function onWheel(event) {
     if (!enabled) return;
     event.preventDefault();
-    edges.wheel += event.deltaY > 0 ? 1 : -1;
+    wheelAcc += event.deltaMode === 0 ? event.deltaY / 100 : Math.sign(event.deltaY);
+    while (wheelAcc >= 1) {
+      edges.wheel += 1;
+      wheelAcc -= 1;
+    }
+    while (wheelAcc <= -1) {
+      edges.wheel -= 1;
+      wheelAcc += 1;
+    }
+    if (Math.abs(wheelAcc) > 4) wheelAcc = Math.sign(wheelAcc) * 4;
+    edges.wheel = Math.max(-3, Math.min(3, edges.wheel));
   }
 
   function onLockChange() {
@@ -131,6 +146,7 @@ export function createInput(canvas) {
     reset() {
       resetEdges();
       fireHeld = false;
+      wheelAcc = 0;
     },
 
     requestLock() {

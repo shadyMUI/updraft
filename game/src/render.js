@@ -1,8 +1,12 @@
-// The renderer: plain WebGL2, no library, no texture and no UV. The world is one interleaved vertex
-// buffer rebuilt whenever a block changes, and only the faces with air in front of them are written
-// into it. Each face carries its flat shade in its vertex colour, darkened per corner by the blocks
-// around that corner (ambient occlusion), so creases, pits and caverns read as volumes while the faces
-// stay flat. The black edge of the diorama is a second buffer of lines, drawn only where a face's
+// The renderer: plain WebGL2, no library, no image files. The world is one interleaved vertex buffer
+// rebuilt whenever a block changes, and only the faces with air in front of them are written into it.
+// Each face carries its flat shade in its vertex colour, darkened per corner by the blocks around that
+// corner (ambient occlusion), so creases, pits and caverns read as volumes while the faces stay flat.
+//
+// The grain on top of that is a texture array built at boot from arithmetic alone — sixteen by sixteen
+// tiles of brick courses, gravel, hatch lines and ember veins, all in the same white, black and red.
+// Each block type names its layer; everything else samples the flat white layer, so one program draws
+// the textured world and the untextured moving parts alike. The black edge of the diorama is a second buffer of lines, drawn only where a face's
 // border is not shared with another visible face, so a flat white plain stays plain and every crease
 // and silhouette gets its one-pixel black line.
 //
@@ -10,7 +14,7 @@
 // lit TNT add a soft red glow, and shards, coins, tracers, particles and the targeted block's wireframe
 // are rebuilt every frame.
 
-import { BLOCKS, AIR, EMBER, SHADE, VIEW } from './config.js';
+import { BLOCKS, AIR, EMBER, SHADE, VIEW, TEX, SHOT } from './config.js';
 
 const TRIANGLES = [
   [0, 1, 2],
@@ -26,6 +30,14 @@ const FACES = [
   { n: [0, -1, 0], shade: SHADE.bottom, v: [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]], en: [[0, 0, -1], [1, 0, 0], [0, 0, 1], [-1, 0, 0]] },
   { n: [0, 0, 1], shade: SHADE.side, v: [[1, 0, 1], [1, 1, 1], [0, 1, 1], [0, 0, 1]], en: [[1, 0, 0], [0, 1, 0], [-1, 0, 0], [0, -1, 0]] },
   { n: [0, 0, -1], shade: SHADE.side, v: [[0, 0, 0], [0, 1, 0], [1, 1, 0], [1, 0, 0]], en: [[-1, 0, 0], [0, 1, 0], [1, 0, 0], [0, -1, 0]] },
+];
+
+/** Each face's four corners, in the order of FACES[].v, as texture coordinates. */
+const FACE_UV = [
+  [0, 0],
+  [0, 1],
+  [1, 1],
+  [1, 0],
 ];
 
 const WHITE = [0.9569, 0.9569, 0.9412];
@@ -52,7 +64,13 @@ void main() {
 const BG_FS = `#version 300 es
 precision highp float;
 in vec2 vUv;
+uniform vec3 uSky;
 out vec4 outColor;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
 void main() {
   vec2 p = vUv * 2.0 - 1.0;
   float d = length(p * vec2(0.82, 1.0));
@@ -60,27 +78,101 @@ void main() {
   vec3 edge = vec3(0.0196, 0.0196, 0.0275);
   vec3 c = mix(center, edge, smoothstep(0.0, 0.9, d));
   float vig = 1.0 - 0.6 * smoothstep(0.35, 1.15, d);
-  outColor = vec4(c * vig, 1.0);
+  c *= vig;
+
+  // A sky of stars, sliding a little with the camera: one star per cell, most cells empty.
+  vec2 sky = vUv * vec2(1.7778, 1.0) + vec2(uSky.x * 0.09, uSky.y * 0.09);
+  vec2 cell = floor(sky * 88.0);
+  vec2 local = fract(sky * 88.0);
+  float h = hash(cell);
+  float present = step(0.968, h);
+  float radius = 0.05 + 0.13 * hash(cell + 7.0);
+  float point = 1.0 - smoothstep(0.0, radius, length(local - 0.5));
+  float twinkle = 0.55 + 0.45 * sin(uSky.z * 2.2 + h * 30.0);
+  c += vec3(0.86, 0.86, 0.82) * point * present * twinkle;
+  c += vec3(1.0, 0.1647, 0.1216) * point * step(0.993, h) * 1.2;
+
+  // A low red haze, the only warmth in the void.
+  c += vec3(0.22, 0.04, 0.03) * (1.0 - smoothstep(0.0, 0.4, vUv.y));
+  outColor = vec4(c, 1.0);
+}`;
+
+/** The post pass: bloom, chromatic aberration, vignette, grain and the red edge of a wound. */
+const POST_VS = `#version 300 es
+out vec2 vUv;
+void main() {
+  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+  vUv = p;
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}`;
+
+const POST_FS = `#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform sampler2D uScene;
+uniform vec2 uRes;
+uniform float uTime;
+uniform float uDamage;
+out vec4 outColor;
+
+float hash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+void main() {
+  vec2 c = vUv - 0.5;
+  float r2 = dot(c, c);
+  float ca = (0.0009 + uDamage * 0.006) * r2 * 2.0;
+  vec3 col;
+  col.r = texture(uScene, vUv + c * ca).r;
+  col.g = texture(uScene, vUv).g;
+  col.b = texture(uScene, vUv - c * ca).b;
+
+  // Bloom: eight taps around the pixel, only what is already bright.
+  vec3 bloom = vec3(0.0);
+  for (int i = 0; i < 8; i += 1) {
+    float a = float(i) * 0.785398;
+    vec2 o = vec2(cos(a), sin(a)) * (2.6 / uRes.y);
+    vec3 s = texture(uScene, vUv + o).rgb;
+    bloom += max(s - 0.74, vec3(0.0));
+  }
+  col += bloom * 0.34;
+
+  float vig = 1.0 - smoothstep(0.22, 0.95, length(c * vec2(1.0, 0.82)));
+  col *= mix(0.7, 1.0, vig);
+  col += (hash(vUv * uRes + uTime * 60.0) - 0.5) * 0.016;
+  col = mix(col, vec3(1.0, 0.1647, 0.1216), uDamage * 0.4 * smoothstep(0.18, 0.85, length(c)));
+  outColor = vec4(col, 1.0);
 }`;
 
 const COLOR_VS = `#version 300 es
 in vec3 aPos;
 in vec3 aColor;
+in vec2 aUv;
+in float aLayer;
 uniform mat4 uMVP;
 uniform float uPointSize;
 out vec3 vColor;
+out vec2 vUv;
+out float vLayer;
 out float vDepth;
 void main() {
   gl_Position = uMVP * vec4(aPos, 1.0);
   gl_PointSize = uPointSize;
   vColor = aColor;
+  vUv = aUv;
+  vLayer = aLayer;
   vDepth = gl_Position.w;
 }`;
 
 const COLOR_FS = `#version 300 es
 precision highp float;
+precision highp sampler2DArray;
 in vec3 vColor;
+in vec2 vUv;
+in float vLayer;
 in float vDepth;
+uniform sampler2DArray uAtlas;
 uniform vec3 uFogColor;
 uniform float uFogNear;
 uniform float uFogFar;
@@ -89,9 +181,65 @@ uniform float uAlpha;
 out vec4 outColor;
 void main() {
   float d = clamp((vDepth - uFogNear) / (uFogFar - uFogNear), 0.0, 1.0);
-  vec3 c = mix(vColor, uFogColor, d * uFogAmount);
+  vec3 grain = texture(uAtlas, vec3(vUv, vLayer)).rgb;
+  vec3 c = mix(vColor * grain, uFogColor, d * uFogAmount);
   outColor = vec4(c, uAlpha);
 }`;
+
+/**
+ * The atlas, drawn by arithmetic: eight sixteen-pixel layers, each a value to multiply a block's colour
+ * by. Nothing here is an image file, and every pattern stays inside the game's three colours.
+ */
+function buildAtlas(gl) {
+  const SIZE = 16;
+  const LAYERS = 8;
+  const data = new Uint8Array(SIZE * SIZE * 4 * LAYERS);
+  const hash = (x, y, s) => {
+    const n = Math.sin(x * 127.1 + y * 311.7 + s * 74.7) * 43758.5453;
+    return n - Math.floor(n);
+  };
+
+  for (let layer = 0; layer < LAYERS; layer += 1) {
+    for (let y = 0; y < SIZE; y += 1) {
+      for (let x = 0; x < SIZE; x += 1) {
+        let v = 255;
+        if (layer === TEX.turf) {
+          const h = hash(x, y, 1);
+          v = h < 0.08 ? 194 : h < 0.22 ? 222 : 246 + Math.round(hash(x, y, 9) * 8);
+        } else if (layer === TEX.clay) {
+          const row = Math.floor(y / 8);
+          const joint = (x + row * 8) % 16;
+          v = y % 8 === 0 || joint === 0 ? 196 : 244 + Math.round(hash(x, y, 3) * 10);
+        } else if (layer === TEX.slate) {
+          v = (x + y) % 8 < 2 ? 200 : 244 + Math.round(hash(x, y, 5) * 10);
+        } else if (layer === TEX.grit) {
+          v = 204 + Math.round(hash(Math.floor(x / 2), Math.floor(y / 2), 7) * 48);
+        } else if (layer === TEX.ember) {
+          v = (x * 3 + y * 5) % 11 === 0 ? 118 : 230 + Math.round(hash(x, y, 11) * 24);
+        } else if (layer === TEX.rind) {
+          v = hash(x, y, 13) < 0.5 ? 148 : 208;
+        } else if (layer === 7) {
+          v = (x + y) % 4 === 0 ? 208 : 255;
+        }
+        const i = ((layer * SIZE + y) * SIZE + x) * 4;
+        data[i] = v;
+        data[i + 1] = v;
+        data[i + 2] = v;
+        data[i + 3] = 255;
+      }
+    }
+  }
+
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, tex);
+  gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, SIZE, SIZE, LAYERS, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+  gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.REPEAT);
+  return tex;
+}
 
 class FloatBuilder {
   constructor(capacity) {
@@ -112,8 +260,9 @@ class FloatBuilder {
     this.data = next;
   }
 
-  vert(x, y, z, r, g, b) {
-    this.need(6);
+  /** Position, colour, texture coordinate and atlas layer. Untextured geometry samples the flat layer. */
+  vert(x, y, z, r, g, b, u = 0.5, v = 0.5, layer = 0) {
+    this.need(9);
     const a = this.data;
     const i = this.n;
     a[i] = x;
@@ -122,7 +271,10 @@ class FloatBuilder {
     a[i + 3] = r;
     a[i + 4] = g;
     a[i + 5] = b;
-    this.n = i + 6;
+    a[i + 6] = u;
+    a[i + 7] = v;
+    a[i + 8] = layer;
+    this.n = i + 9;
   }
 
   view() {
@@ -223,9 +375,53 @@ export function createRenderer(canvas) {
 
   const bgProgram = link(BG_VS, BG_FS);
   const colorProgram = link(COLOR_VS, COLOR_FS);
+  const postProgram = link(POST_VS, POST_FS);
+  const uSky = gl.getUniformLocation(bgProgram, 'uSky');
+  const uScene = gl.getUniformLocation(postProgram, 'uScene');
+  const uPostRes = gl.getUniformLocation(postProgram, 'uRes');
+  const uPostTime = gl.getUniformLocation(postProgram, 'uTime');
+  const uPostDamage = gl.getUniformLocation(postProgram, 'uDamage');
+
+  // The scene is drawn into an offscreen colour target, and the post pass reads it back: without this
+  // the bloom, the aberration and the vignette would each need their own geometry.
+  const sceneTexture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, sceneTexture);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, VIEW.width, VIEW.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  const sceneDepth = gl.createRenderbuffer();
+  gl.bindRenderbuffer(gl.RENDERBUFFER, sceneDepth);
+  gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, VIEW.width, VIEW.height);
+  const sceneFbo = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, sceneFbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, sceneTexture, 0);
+  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, sceneDepth);
+  const postReady = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+
+  // The scene keeps its antialiasing: it is drawn into a multisampled buffer and blitted into the
+  // texture the post pass reads. Without MSAA the world's black edges would comb.
+  const samples = Math.min(4, gl.getParameter(gl.MAX_SAMPLES) || 1);
+  const msaaFbo = gl.createFramebuffer();
+  const msaaColor = gl.createRenderbuffer();
+  gl.bindRenderbuffer(gl.RENDERBUFFER, msaaColor);
+  gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.RGBA8, VIEW.width, VIEW.height);
+  const msaaDepth = gl.createRenderbuffer();
+  gl.bindRenderbuffer(gl.RENDERBUFFER, msaaDepth);
+  gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.DEPTH_COMPONENT24, VIEW.width, VIEW.height);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, msaaFbo);
+  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, msaaColor);
+  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, msaaDepth);
+  const msaaReady = samples > 1 && postReady && gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   const bgPos = gl.getAttribLocation(bgProgram, 'aPos');
   const colorPos = gl.getAttribLocation(colorProgram, 'aPos');
   const colorAttrib = gl.getAttribLocation(colorProgram, 'aColor');
+  const colorUv = gl.getAttribLocation(colorProgram, 'aUv');
+  const colorLayer = gl.getAttribLocation(colorProgram, 'aLayer');
+  const uAtlas = gl.getUniformLocation(colorProgram, 'uAtlas');
+  const atlas = buildAtlas(gl);
   const uMVP = gl.getUniformLocation(colorProgram, 'uMVP');
   const uPointSize = gl.getUniformLocation(colorProgram, 'uPointSize');
   const uFogColor = gl.getUniformLocation(colorProgram, 'uFogColor');
@@ -274,15 +470,22 @@ export function createRenderer(canvas) {
     gl.uniformMatrix4fv(uMVP, false, mvp);
     gl.uniform1f(uPointSize, size);
     gl.uniform3f(uFogColor, FOG[0], FOG[1], FOG[2]);
-    gl.uniform1f(uFogNear, 26);
-    gl.uniform1f(uFogFar, 150);
+    gl.uniform1f(uFogNear, 34);
+    gl.uniform1f(uFogFar, 210);
     gl.uniform1f(uFogAmount, fogAmount ?? 0);
     gl.uniform1f(uAlpha, alpha ?? 1);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, atlas);
+    gl.uniform1i(uAtlas, 0);
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     gl.enableVertexAttribArray(colorPos);
-    gl.vertexAttribPointer(colorPos, 3, gl.FLOAT, false, 24, 0);
+    gl.vertexAttribPointer(colorPos, 3, gl.FLOAT, false, 36, 0);
     gl.enableVertexAttribArray(colorAttrib);
-    gl.vertexAttribPointer(colorAttrib, 3, gl.FLOAT, false, 24, 12);
+    gl.vertexAttribPointer(colorAttrib, 3, gl.FLOAT, false, 36, 12);
+    gl.enableVertexAttribArray(colorUv);
+    gl.vertexAttribPointer(colorUv, 2, gl.FLOAT, false, 36, 24);
+    gl.enableVertexAttribArray(colorLayer);
+    gl.vertexAttribPointer(colorLayer, 1, gl.FLOAT, false, 36, 32);
     gl.drawArrays(mode, 0, count);
   }
 
@@ -301,6 +504,7 @@ export function createRenderer(canvas) {
           const def = BLOCKS[id];
           const ember = id === EMBER;
           const base = def.color;
+          const layer = def.tex ?? TEX.flat;
           for (const face of FACES) {
             const n = face.n;
             if (world.get(x + n[0], y + n[1], z + n[2]) !== AIR) continue;
@@ -325,7 +529,17 @@ export function createRenderer(canvas) {
               for (const k of tri) {
                 const p = face.v[k];
                 const f = shade * ao[k];
-                worldTris.vert(x + p[0], y + p[1], z + p[2], base[0] * f, base[1] * f, base[2] * f);
+                worldTris.vert(
+                  x + p[0],
+                  y + p[1],
+                  z + p[2],
+                  base[0] * f,
+                  base[1] * f,
+                  base[2] * f,
+                  FACE_UV[k][0],
+                  FACE_UV[k][1],
+                  layer,
+                );
               }
             }
             const ox = x + n[0] * 0.006;
@@ -349,8 +563,8 @@ export function createRenderer(canvas) {
     }
     upload(worldTriBuffer, worldTris);
     upload(worldLineBuffer, worldLines);
-    worldTriCount = worldTris.n / 6;
-    worldLineCount = worldLines.n / 6;
+    worldTriCount = worldTris.n / 9;
+    worldLineCount = worldLines.n / 9;
   }
 
   function pushCube(tris, lines, cx, cy, cz, size, color, outline) {
@@ -434,36 +648,238 @@ export function createRenderer(canvas) {
     }
   }
 
-  /** A red eye on the cube face that looks at the player. */
-  function pushEye(tris, cx, cy, cz, size, toward) {
-    const h = size / 2;
-    let face;
-    if (Math.abs(toward[0]) >= Math.abs(toward[2])) {
-      face = toward[0] >= 0 ? FACES[0] : FACES[1];
-    } else {
-      face = toward[2] >= 0 ? FACES[4] : FACES[5];
+  /** One box of a shard's body: centred on (cx, cy, cz), sized, and turned to the shard's heading. */
+  function pushBox(tris, lines, cx, cy, cz, sx, sy, sz, yaw, color, outline) {
+    const cs = Math.cos(yaw);
+    const sn = Math.sin(yaw);
+    const at = (p) => {
+      const lx = (p[0] - 0.5) * sx;
+      const lz = (p[2] - 0.5) * sz;
+      return [cx + lx * cs + lz * sn, cy + (p[1] - 0.5) * sy, cz - lx * sn + lz * cs];
+    };
+    for (const face of FACES) {
+      const shade = face.shade;
+      const r = color[0] * shade;
+      const g = color[1] * shade;
+      const b = color[2] * shade;
+      for (const tri of TRIANGLES) {
+        for (const k of tri) {
+          const p = at(face.v[k]);
+          tris.vert(p[0], p[1], p[2], r, g, b);
+        }
+      }
+      if (outline === null) continue;
+      for (let e = 0; e < 4; e += 1) {
+        const a = at(face.v[e]);
+        const c = at(face.v[(e + 1) % 4]);
+        lines.vert(a[0], a[1], a[2], outline[0], outline[1], outline[2]);
+        lines.vert(c[0], c[1], c[2], outline[0], outline[1], outline[2]);
+      }
     }
-    const v0 = face.v[0];
-    const v1 = face.v[1];
-    const v3 = face.v[3];
-    const t1 = [v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2]];
-    const t2 = [v3[0] - v0[0], v3[1] - v0[1], v3[2] - v0[2]];
-    const c = [
-      cx - h + ((v0[0] + face.v[2][0]) / 2) * size + face.n[0] * 0.012,
-      cy - h + ((v0[1] + face.v[2][1]) / 2) * size + face.n[1] * 0.012,
-      cz - h + ((v0[2] + face.v[2][2]) / 2) * size + face.n[2] * 0.012,
+  }
+
+  /** A pyramid: base of width w at p, apex h above it — the bosses' crowns and the splitters' spikes. */
+  function pushPyramid(tris, lines, p, w, hh, yaw, color, outline) {
+    const cs = Math.cos(yaw);
+    const sn = Math.sin(yaw);
+    const half = w / 2;
+    const base = [
+      [p[0] - half * cs - half * sn, p[1], p[2] + half * sn - half * cs],
+      [p[0] + half * cs - half * sn, p[1], p[2] - half * sn - half * cs],
+      [p[0] + half * cs + half * sn, p[1], p[2] - half * sn + half * cs],
+      [p[0] - half * cs + half * sn, p[1], p[2] + half * sn + half * cs],
     ];
-    const s = size * 0.16;
-    const corners = [
-      [c[0] - t1[0] * s - t2[0] * s, c[1] - t1[1] * s - t2[1] * s, c[2] - t1[2] * s - t2[2] * s],
-      [c[0] + t1[0] * s - t2[0] * s, c[1] + t1[1] * s - t2[1] * s, c[2] + t1[2] * s - t2[2] * s],
-      [c[0] + t1[0] * s + t2[0] * s, c[1] + t1[1] * s + t2[1] * s, c[2] + t1[2] * s + t2[2] * s],
-      [c[0] - t1[0] * s + t2[0] * s, c[1] - t1[1] * s + t2[1] * s, c[2] - t1[2] * s + t2[2] * s],
-    ];
-    for (const tri of TRIANGLES) {
-      for (const k of tri) {
-        const p = corners[k];
-        tris.vert(p[0], p[1], p[2], RED[0], RED[1], RED[2]);
+    const apex = [p[0], p[1] + hh, p[2]];
+    const shade = 0.85;
+    for (let i = 0; i < 4; i += 1) {
+      const a = base[i];
+      const b = base[(i + 1) % 4];
+      const r = color[0] * shade;
+      const g = color[1] * shade;
+      const bl = color[2] * shade;
+      tris.vert(a[0], a[1], a[2], r, g, bl);
+      tris.vert(b[0], b[1], b[2], r, g, bl);
+      tris.vert(apex[0], apex[1], apex[2], color[0], color[1], color[2]);
+      if (outline === null) continue;
+      for (const q of [a, b, apex]) lines.vert(q[0], q[1], q[2], outline[0], outline[1], outline[2]);
+      lines.vert(a[0], a[1], a[2], outline[0], outline[1], outline[2]);
+      lines.vert(b[0], b[1], b[2], outline[0], outline[1], outline[2]);
+    }
+  }
+
+  /**
+   * A shard, assembled from boxes — every type has its own silhouette, drawn at `visY` so a climb is
+   * animated rather than teleported. Black body, white outline, one red eye, turning toward its heading.
+   */
+  function drawEnemy(tris, lines, shard, eye, time) {
+    const yaw = shard.face ?? 0;
+    const fx = Math.sin(yaw);
+    const fz = Math.cos(yaw);
+    const x = shard.x;
+    const z = shard.z;
+    const y = shard.visY ?? shard.y;
+    const s = shard.size;
+    const h = shard.height;
+    const body = shard.flash > 0 ? WHITE : BLACK;
+    const at = (forward, up, side) => [x + fx * forward + fz * side, y + up, z + fz * forward - fx * side];
+    const box = (forward, up, side, sx, sy, sz, color = body, rot = yaw, outline = WHITE) => {
+      const p = at(forward, up, side);
+      pushBox(tris, lines, p[0], p[1], p[2], sx, sy, sz, rot, color, outline);
+    };
+    const eyeBox = (forward, up, wide = 0.17, tall = 0.17) => {
+      const p = at(forward, up, 0);
+      pushBox(tris, lines, p[0], p[1], p[2], wide, tall, 0.09, yaw, RED, null);
+    };
+    const swing = Math.sin(shard.walk * 2.4 + shard.phase) * 0.12;
+
+    switch (shard.type) {
+      case 'skitter': {
+        box(0, h * 0.52, 0, s * 0.95, h * 0.72, s * 1.05);
+        for (let i = 0; i < 6; i += 1) {
+          const side = i < 3 ? -1 : 1;
+          const front = (i % 3) - 1;
+          const step = Math.sin(shard.walk * 4 + i * 1.9) * 0.09;
+          box(front * s * 0.3 + step, h * 0.2, side * s * 0.48, s * 0.11, h * 0.46, s * 0.11);
+        }
+        eyeBox(s * 0.32, h * 0.62, 0.12, 0.12);
+        break;
+      }
+
+      case 'darter': {
+        box(0, h * 0.5, 0, s * 0.62, h * 0.9, s * 1.0);
+        box(s * 0.28, h * 0.8, 0, s * 0.55, h * 0.28, s * 0.6);
+        box(s * 0.62, h * 0.8, 0, s * 0.3, h * 0.1, s * 0.24);
+        for (const side of [-1, 1]) box(-s * 0.1, h * 0.16, side * s * 0.3, s * 0.12, h * 0.34, s * 0.12);
+        eyeBox(s * 0.3, h * 0.83, 0.15, 0.13);
+        break;
+      }
+
+      case 'brute': {
+        box(0, h * 0.42, 0, s * 0.78, h * 0.62, s * 0.74);
+        for (const side of [-1, 1]) {
+          box(0, h * 0.78, side * s * 0.42, s * 0.34, h * 0.34, s * 0.34);
+          box(s * 0.42, h * 0.24, side * s * 0.46, s * 0.3, h * 0.24, s * 0.3, body);
+        }
+        for (const side of [-1, 1]) box(-s * 0.1, h * 0.12, side * s * 0.26, s * 0.16, h * 0.22, s * 0.16);
+        eyeBox(s * 0.42, h * 0.55, 0.3, 0.18);
+        break;
+      }
+
+      case 'leaper': {
+        const squash = shard.state === 'wind' ? 0.62 : shard.state === 'air' ? 1.16 : 1;
+        const lift = shard.state === 'wind' ? 0.18 : 0;
+        box(0, h * 0.5 * squash + lift, 0, s * 1.05, h * 0.72 * squash, s * 0.95);
+        for (const side of [-1, 1]) {
+          for (const front of [-1, 1]) {
+            const fold = shard.state === 'air' ? s * 0.34 : s * 0.18;
+            box(front * s * 0.36, h * 0.2, side * s * 0.44, s * 0.13, h * 0.4, s * 0.13 + fold);
+          }
+        }
+        for (let i = -1; i <= 1; i += 1) eyeBox(s * 0.46, h * 0.66 * squash + lift, 0.1, 0.1);
+        break;
+      }
+
+      case 'charger': {
+        box(0, h * 0.5, 0, s * 0.8, h * 0.85, s * 0.7);
+        box(s * 0.45, h * 0.55, 0, s * 0.5, h * 0.5, s * 0.55);
+        for (const side of [-1, 1]) {
+          box(s * 0.66, h * 0.78, side * s * 0.22, s * 0.1, h * 0.12, s * 0.42);
+          box(-s * 0.1, h * 0.12, side * s * 0.28, s * 0.14, h * 0.24, s * 0.14);
+        }
+        if (shard.state === 'wind') box(0, h * 0.95, 0, s * 0.5, 0.08, s * 0.5, RED, yaw, null);
+        eyeBox(s * 0.55, h * 0.62, 0.14, 0.12);
+        break;
+      }
+
+      case 'splitter': {
+        const pulse = 1 + Math.sin(time * 5 + shard.phase) * 0.03;
+        for (const side of [-1, 1]) {
+          box(0, h * 0.5, side * s * 0.26 * pulse, s * 0.5, h * 0.92, s * 0.52);
+        }
+        box(0, h * 0.5, 0, s * 0.12, h * 0.9, s * 0.86, RED, yaw, null);
+        for (const side of [-1, 1]) eyeBox(s * 0.48, h * 0.6, 0.1, 0.12);
+        break;
+      }
+
+      case 'drone': {
+        box(0, h * 0.5, 0, s * 0.7, h * 0.8, s * 0.7);
+        box(0, h * 0.88, 0, s * 0.36, h * 0.32, s * 0.36);
+        for (const rotor of [0, Math.PI / 2]) {
+          const span = rotor === 0 ? 1 : 0.85;
+          const rotorYaw = time * 9 + rotor;
+          box(0, h * 1.02, 0, s * 1.7 * span, 0.05, 0.12, body, rotorYaw);
+        }
+        box(0, h * 0.42, 0, 0.2, 0.2, 0.14, RED, yaw, null);
+        break;
+      }
+
+      case 'spore': {
+        const pulse = 1 + Math.sin(time * 7 + shard.phase) * 0.07;
+        box(0, h * 0.5, 0, s * pulse, h * 0.56, s * pulse);
+        box(0, h * 0.16, 0, s * 0.6, h * 0.36, s * 0.6);
+        box(0, h * 0.66, 0, s * 1.02, 0.1, s * 1.02, RED, yaw, null);
+        for (let i = 0; i < 4; i += 1) {
+          const a = shard.phase + (i * Math.PI) / 2;
+          box(Math.cos(a) * s * 0.5, h * 0.3, Math.sin(a) * s * 0.5, s * 0.14, h * 0.2, s * 0.14);
+        }
+        eyeBox(s * 0.32, h * 0.42, 0.14, 0.14);
+        break;
+      }
+
+      case 'sniper': {
+        box(0, h * 0.5, 0, s * 0.66, h * 0.6, s * 0.66);
+        box(0, h * 0.86, 0, s * 0.24, h * 0.14, s * 0.24);
+        box(s * 0.5, h * 0.52, 0, s * 0.13, h * 0.13, s * 1.15);
+        for (const side of [-1, 1]) box(0, h * 0.36, side * s * 0.44, s * 0.27, h * 0.14, s * 0.36);
+        eyeBox(s * 0.34, h * 0.56, 0.13, 0.11);
+        break;
+      }
+
+      case 'warden': {
+        box(0, h * 0.34, 0, s * 0.36, h * 0.34, s * 0.34);
+        box(0, h * 0.56, 0, s * 0.82, h * 0.36, s * 0.7);
+        for (const side of [-1, 1]) {
+          box(0, h * 0.78, side * s * 0.42, s * 0.3, h * 0.28, s * 0.3);
+          box(s * 0.46, h * 0.3, side * s * 0.42, s * 0.24, h * 0.26, s * 0.26);
+          box(-s * 0.06, h * 0.11, side * s * 0.26, s * 0.18, h * 0.22, s * 0.18);
+        }
+        for (let i = -1; i <= 1; i += 1) {
+          const p = at(0, h * 0.9, i * s * 0.26);
+          pushPyramid(tris, lines, p, s * 0.2, h * 0.16, yaw, body, WHITE);
+        }
+        eyeBox(s * 0.44, h * 0.58, 0.4, 0.18);
+        break;
+      }
+
+      case 'monolith': {
+        box(0, h * 0.34, 0, s * 0.52, h * 0.56, s * 0.52);
+        box(0, h * 0.74, 0, s * 0.32, h * 0.3, s * 0.32);
+        const apex = at(0, h * 0.98, 0);
+        pushPyramid(tris, lines, apex, s * 0.34, h * 0.22, yaw, body, WHITE);
+        for (const ringY of [0.42, 0.66]) {
+          const rot = time * 1.3 + ringY * 11;
+          for (let i = 0; i < 4; i += 1) {
+            const a = rot + (i * Math.PI) / 2;
+            const px = x + Math.cos(a) * s * 0.62;
+            const pz = z + Math.sin(a) * s * 0.62;
+            pushBox(tris, lines, px, y + h * ringY, pz, s * 0.34, 0.09, s * 0.1, a, body, WHITE);
+          }
+        }
+        box(0, h * 0.5, 0, s * 0.22, s * 0.22, s * 0.22, RED, yaw, null);
+        break;
+      }
+
+      default: {
+        // The crawler: a squat body on four splayed legs that swing as it walks.
+        box(0, h * 0.64, 0, s * 0.82, h * 0.6, s * 0.92);
+        for (const side of [-1, 1]) {
+          for (const front of [-1, 1]) {
+            const step = front * swing;
+            box(front * s * 0.26 + step, h * 0.26, side * s * 0.4, s * 0.15, h * 0.52, s * 0.18, body, yaw + side * 0.45);
+          }
+        }
+        eyeBox(s * 0.42, h * 0.68, 0.16, 0.14);
+        break;
       }
     }
   }
@@ -496,6 +912,7 @@ export function createRenderer(canvas) {
     const view = lookAt(cam.eye, [cam.eye[0] + forward[0], cam.eye[1] + forward[1], cam.eye[2] + forward[2]], up);
     const mvp = multiply(proj, view);
 
+    if (postReady) gl.bindFramebuffer(gl.FRAMEBUFFER, msaaReady ? msaaFbo : sceneFbo);
     gl.viewport(0, 0, VIEW.width, VIEW.height);
     gl.clearColor(0.0196, 0.0196, 0.0275, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -503,6 +920,7 @@ export function createRenderer(canvas) {
     gl.disable(gl.DEPTH_TEST);
     gl.depthMask(false);
     gl.useProgram(bgProgram);
+    gl.uniform3f(uSky, cam.yaw, cam.pitch, game.state.time);
     gl.bindBuffer(gl.ARRAY_BUFFER, bgBuffer);
     gl.enableVertexAttribArray(bgPos);
     gl.vertexAttribPointer(bgPos, 2, gl.FLOAT, false, 0, 0);
@@ -519,11 +937,42 @@ export function createRenderer(canvas) {
     dynTris.reset();
     dynLines.reset();
     const eye = cam.eye;
-    for (const shard of game.enemies.list) {
-      const center = [shard.x, shard.y + shard.size / 2, shard.z];
-      const body = shard.flash > 0 ? WHITE : BLACK;
-      pushCube(dynTris, dynLines, center[0], center[1], center[2], shard.size, body, WHITE);
-      pushEye(dynTris, center[0], center[1], center[2], shard.size, [eye[0] - shard.x, 0, eye[2] - shard.z]);
+    for (const shard of game.enemies.list) drawEnemy(dynTris, dynLines, shard, eye, game.state.time);
+
+    // Enemy shots: a red core in a black skin, so they read against a white island.
+    for (const shot of game.enemies.shots) {
+      pushBox(dynTris, dynLines, shot.x, shot.y, shot.z, SHOT.size, SHOT.size, SHOT.size, 0, RED, BLACK);
+    }
+
+    // The pieces a killed shard leaves: small boxes turning over as they fall.
+    for (const p of game.debris) {
+      const fade = Math.min(1, p.life * 2.4);
+      pushBox(
+        dynTris,
+        dynLines,
+        p.x,
+        p.y,
+        p.z,
+        p.size,
+        p.size,
+        p.size,
+        p.rot,
+        [p.color[0] * fade, p.color[1] * fade, p.color[2] * fade],
+        null,
+      );
+    }
+
+    // A ring on the floor for a death or a slam: it grows and goes out.
+    for (const r of game.rings) {
+      const fade = Math.max(0, r.life / r.maxLife);
+      const col = [WHITE[0] * fade, WHITE[1] * fade * 0.7, WHITE[2] * fade * 0.6];
+      const sides = 20;
+      for (let i = 0; i < sides; i += 1) {
+        const a0 = (i / sides) * Math.PI * 2;
+        const a1 = ((i + 1) / sides) * Math.PI * 2;
+        dynLines.vert(r.x + Math.cos(a0) * r.r, r.y, r.z + Math.sin(a0) * r.r, col[0], col[1], col[2]);
+        dynLines.vert(r.x + Math.cos(a1) * r.r, r.y, r.z + Math.sin(a1) * r.r, col[0], col[1], col[2]);
+      }
     }
     for (const coin of game.pickups.list) {
       const style = COIN_STYLE[coin.type] ?? COIN_STYLE.ammo;
@@ -596,15 +1045,15 @@ export function createRenderer(canvas) {
     // Solid shards, coins and TNT write depth like the world does, or the far side of a cube shows
     // through the near one; their outlines then go over the top of them.
     gl.depthMask(true);
-    drawColor(dynTriBuffer, dynTris.n / 6, gl.TRIANGLES, mvp, 1, 1);
+    drawColor(dynTriBuffer, dynTris.n / 9, gl.TRIANGLES, mvp, 1, 1);
     gl.depthMask(false);
-    drawColor(dynLineBuffer, dynLines.n / 6, gl.LINES, mvp, 1, 0);
+    drawColor(dynLineBuffer, dynLines.n / 9, gl.LINES, mvp, 1, 0);
 
     // The motes of the world's own gravity, and the sparks a death or a blast throws off.
     points.reset();
     for (const p of game.ambient) points.vert(p.x, p.y, p.z, WHITE[0], WHITE[1], WHITE[2]);
     upload(pointBuffer, points);
-    drawColor(pointBuffer, points.n / 6, gl.POINTS, mvp, 2.4, 0.6);
+    drawColor(pointBuffer, points.n / 9, gl.POINTS, mvp, 2.4, 0.6);
 
     bursts.reset();
     for (const p of game.bursts) {
@@ -612,7 +1061,7 @@ export function createRenderer(canvas) {
       bursts.vert(p.x, p.y, p.z, c[0], c[1], c[2]);
     }
     upload(burstBuffer, bursts);
-    drawColor(burstBuffer, bursts.n / 6, gl.POINTS, mvp, 3.4, 0.4);
+    drawColor(burstBuffer, bursts.n / 9, gl.POINTS, mvp, 3.4, 0.4);
 
     // Ember and lit TNT: a soft red glow, added to whatever is already there.
     glow.reset();
@@ -628,11 +1077,41 @@ export function createRenderer(canvas) {
       upload(glowBuffer, glow);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
-      drawColor(glowBuffer, glow.n / 6, gl.POINTS, mvp, 38, 0, 0.8);
+      drawColor(glowBuffer, glow.n / 9, gl.POINTS, mvp, 38, 0, 0.8);
       gl.disable(gl.BLEND);
     }
 
     gl.depthMask(true);
+
+    // The post pass: read the scene back from the offscreen target and paint it with bloom, aberration,
+    // vignette, grain and a red edge that grows with the damage taken.
+    if (postReady) {
+      if (msaaReady) {
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, msaaFbo);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, sceneFbo);
+        gl.blitFramebuffer(
+          0, 0, VIEW.width, VIEW.height,
+          0, 0, VIEW.width, VIEW.height,
+          gl.COLOR_BUFFER_BIT, gl.NEAREST,
+        );
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, VIEW.width, VIEW.height);
+      gl.disable(gl.DEPTH_TEST);
+      gl.depthMask(false);
+      gl.disable(gl.BLEND);
+      gl.useProgram(postProgram);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, sceneTexture);
+      gl.uniform1i(uScene, 0);
+      gl.uniform2f(uPostRes, VIEW.width, VIEW.height);
+      gl.uniform1f(uPostTime, game.state.time);
+      const hurt = Math.min(1, Math.max(0, (35 - game.state.health) / 35) * 0.55 + game.state.damageFlash * 0.9);
+      gl.uniform1f(uPostDamage, hurt);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.depthMask(true);
+      gl.enable(gl.DEPTH_TEST);
+    }
   }
 
   return { failed: false, draw };

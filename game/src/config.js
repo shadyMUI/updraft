@@ -8,8 +8,11 @@ export const STEP = 1 / 60;
 export const VIEW = { width: 1280, height: 720 };
 /** The vertical field of view of the first-person camera, in degrees. */
 export const FOV = 80;
-/** The world volume, in blocks: 56 x 40 x 56. */
-export const WORLD = { sx: 56, sy: 40, sz: 56 };
+/** The world volume, in blocks: 72 x 48 x 72 — wider islands, more room to fly. */
+export const WORLD = { sx: 72, sy: 48, sz: 72 };
+
+/** The atlas layers of the procedural texture array. Layer 0 is flat white, for everything untextured. */
+export const TEX = { flat: 0, turf: 1, clay: 2, slate: 3, grit: 4, ember: 5, rind: 6 };
 
 /** The three colours of the whole game, and nothing else. */
 export const PALETTE = {
@@ -35,13 +38,13 @@ export const SHADE = { top: 1.0, side: 0.86, bottom: 0.7 };
  * burns; rind is the indestructible shell of each island.
  */
 export const BLOCKS = [
-  { key: 'air', name: 'ARIA', color: null, solid: false, opaque: false, loose: false, lethal: false },
-  { key: 'turf', name: 'TURF', color: [0.9569, 0.9569, 0.9412], solid: true, opaque: true, loose: false, lethal: false },
-  { key: 'clay', name: 'CLAY', color: [0.9569, 0.9569, 0.9412], solid: true, opaque: true, loose: false, lethal: false },
-  { key: 'slate', name: 'SLATE', color: [0.8627, 0.8627, 0.8392], solid: true, opaque: true, loose: false, lethal: false },
-  { key: 'grit', name: 'GRIT', color: [0.9098, 0.8863, 0.8235], solid: true, opaque: true, loose: true, lethal: false },
-  { key: 'ember', name: 'EMBER', color: [1.0, 0.1647, 0.1216], solid: false, opaque: false, loose: false, lethal: true },
-  { key: 'rind', name: 'RIND', color: [0.0314, 0.0314, 0.0392], solid: true, opaque: true, loose: false, lethal: false },
+  { key: 'air', name: 'ARIA', color: null, tex: TEX.flat, solid: false, opaque: false, loose: false, lethal: false },
+  { key: 'turf', name: 'TURF', color: [0.9569, 0.9569, 0.9412], tex: TEX.turf, solid: true, opaque: true, loose: false, lethal: false },
+  { key: 'clay', name: 'CLAY', color: [0.9569, 0.9569, 0.9412], tex: TEX.clay, solid: true, opaque: true, loose: false, lethal: false },
+  { key: 'slate', name: 'SLATE', color: [0.8627, 0.8627, 0.8392], tex: TEX.slate, solid: true, opaque: true, loose: false, lethal: false },
+  { key: 'grit', name: 'GRIT', color: [0.9098, 0.8863, 0.8235], tex: TEX.grit, solid: true, opaque: true, loose: true, lethal: false },
+  { key: 'ember', name: 'EMBER', color: [1.0, 0.1647, 0.1216], tex: TEX.ember, solid: false, opaque: false, loose: false, lethal: true },
+  { key: 'rind', name: 'RIND', color: [0.0314, 0.0314, 0.0392], tex: TEX.rind, solid: true, opaque: true, loose: false, lethal: false },
 ];
 
 /** How often, in seconds, a loose block takes one step down. World gravity, always downward. */
@@ -60,8 +63,11 @@ export const PLAYER = {
   reach: 40,
 };
 
-/** A flip: the cooldown, how long the camera takes to roll over, and the white flash at the press. */
-export const FLIP = { cooldown: 0.6, time: 0.35, flash: 0.08 };
+/**
+ * A flip: the cooldown, how long the camera takes to roll over, the white flash at the press, and the
+ * shockwave that goes out from the body — the flip is a weapon, not only a way up.
+ */
+export const FLIP = { cooldown: 0.6, time: 0.35, flash: 0.08, shock: 3.8, shockDamage: 1 };
 
 /** The one weapon: a hitscan machine gun. */
 export const WEAPON = {
@@ -74,27 +80,70 @@ export const WEAPON = {
   recoil: 0.004,
 };
 
-/** The one enemy: a black shard with a red eye, dead in a single hit. */
+/** The enemies in general: how many, how fast they arrive, and what a touch costs. */
 export const ENEMY = {
   size: 0.8,
   speed: 3.2,
-  firstWave: 5,
-  perWave: 2,
-  maxAlive: 26,
+  firstWave: 6,
+  perWave: 3,
+  maxAlive: 40,
   score: 100,
   touch: 10,
   iframe: 1.0,
 };
 
 /**
- * Three shapes of shard, introduced wave by wave: the plain one, a thin fast runner, and a fat brute
- * that takes two hits. Each brings its own size, pace and value; the body never changes.
+ * Eleven kinds of shard plus the two bosses. `size` is the width and depth of the box, `height` its
+ * vertical extent from `y`, `fly` marks those that ignore the islands, and `behavior` is the pattern the
+ * enemy body runs: a walker, a leaper, a charger, a circler, a diver, a sniper or a boss.
  */
 export const SHARDS = {
-  base: { hp: 1, speed: 3.2, size: 0.8, score: 100 },
-  runner: { hp: 1, speed: 4.8, size: 0.6, score: 150 },
-  brute: { hp: 2, speed: 2.3, size: 1.15, score: 200 },
+  crawler: { hp: 1, speed: 2.7, size: 0.78, height: 0.62, score: 100, fly: false, behavior: 'walk' },
+  skitter: { hp: 1, speed: 4.3, size: 0.46, height: 0.34, score: 80, fly: false, behavior: 'walk' },
+  darter: { hp: 1, speed: 4.9, size: 0.5, height: 1.0, score: 150, fly: false, behavior: 'walk' },
+  brute: { hp: 3, speed: 1.9, size: 1.2, height: 1.05, score: 250, fly: false, behavior: 'walk' },
+  leaper: { hp: 2, speed: 3.2, size: 0.72, height: 0.58, score: 180, fly: false, behavior: 'leap' },
+  charger: { hp: 2, speed: 5.2, size: 0.9, height: 0.8, score: 220, fly: false, behavior: 'charge' },
+  splitter: { hp: 2, speed: 2.4, size: 0.95, height: 0.95, score: 200, fly: false, behavior: 'walk', split: 3 },
+  drone: { hp: 1, speed: 3.3, size: 0.62, height: 0.5, score: 175, fly: true, behavior: 'fly' },
+  spore: { hp: 2, speed: 2.7, size: 0.8, height: 0.7, score: 220, fly: true, behavior: 'bomb' },
+  sniper: { hp: 2, speed: 2.2, size: 0.66, height: 0.72, score: 260, fly: true, behavior: 'sniper', cadence: 2.4, shot: 11, damage: 12 },
+  warden: {
+    hp: 46, speed: 1.7, size: 2.5, height: 2.4, score: 2500, fly: false, behavior: 'boss', boss: 'WARDEN',
+    cadence: 2.6, shot: 9, damage: 16,
+  },
+  monolith: {
+    hp: 74, speed: 1.5, size: 3.1, height: 2.9, score: 5000, fly: true, behavior: 'boss', boss: 'MONOLITE',
+    cadence: 1.9, shot: 10, damage: 15,
+  },
 };
+
+/** Which wave brings which boss, and how many small shards come with it. */
+export const WAVES = { bossAt: { 4: 'warden', 8: 'monolith' }, adds: 4 };
+
+/** The two bosses alternate between an area attack, a volley and calling in more shards. */
+export const BOSS = {
+  slamRadius: 7.5,
+  slamDamage: 18,
+  volley: 6,
+  spread: 0.5,
+  summon: 3,
+};
+
+/** A death: shards of the body, a ring, and a short red flash. */
+export const KILLFX = { debris: 9, life: 0.9, ring: 2.4, ringLife: 0.45 };
+
+/** Enemy shots: slow enough to be dodged, and they die against a block. */
+export const SHOT = { size: 0.26, life: 3.2, damage: 12 };
+
+/** The audio mix: a quiet master, because everything here is synthesised on the fly. */
+export const AUDIO = { master: 0.32 };
+
+/**
+ * The jetpack: held jump in the air burns fuel and pushes along the personal up. Fuel comes back while
+ * the body stands on something, so a long flight is always paid for by a landing.
+ */
+export const JETPACK = { fuel: 100, drain: 30, refill: 24, thrust: 46, maxRise: 10 };
 
 /**
  * What a killed shard can leave behind, as weights: most of the time a coin, sometimes nothing. The
@@ -112,6 +161,8 @@ export const DROPS = [
 export const PICKUP = {
   size: 0.42,
   magnet: 2.2,
+  /** How much wider the pull is while the body is upside down: the flip is how you vacuum the floor. */
+  invertedMagnet: 2.2,
   grab: 0.85,
   fallSpeed: 9,
   speed: 7,
